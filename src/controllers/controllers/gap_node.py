@@ -10,6 +10,7 @@ import sys
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
 from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import Odometry
@@ -39,11 +40,18 @@ class ReactiveFollowGap(Node):
         self.drive_topic = '/drive'
         self.odom_topic = '/ego_racecar/odom'
 
+        # Latest-only sensor QoS prevents callback backlog / 1s stutter under load
+        sensor_qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+
         # Publishers & Subscribers
         self.scan_sub = self.create_subscription(
-            LaserScan, self.lidarscan_topic, self.lidar_callback, 10)
+            LaserScan, self.lidarscan_topic, self.lidar_callback, sensor_qos)
         self.odom_sub = self.create_subscription(
-            Odometry, self.odom_topic, self.odom_callback, 10)
+            Odometry, self.odom_topic, self.odom_callback, sensor_qos)
         self.drive_pub = self.create_publisher(
             AckermannDriveStamped, self.drive_topic, 10)
         self.marker_pub = self.create_publisher(
@@ -100,6 +108,8 @@ class ReactiveFollowGap(Node):
         self.first_odom = True
         self.race_started = False
         self.race_finished = False
+        self._hud_cleared = False
+        self._hud_tick = 0
 
         # Periodic live telemetry timer (10 Hz in-place terminal updates)
         self.telemetry_timer = self.create_timer(0.1, self.publish_telemetry)
@@ -370,20 +380,39 @@ class ReactiveFollowGap(Node):
 
             self.current_lap_start_time = curr_time
             self.total_lap_distance = 0.0
-            self.publish_rviz_hud(x, y)
+            self.publish_rviz_hud(x, y, force_all=True)
 
         self.prev_s = s_curr
 
     # =========================================================================
-    # RViz Top-Right Corner Scoreboard & Telemetry Displays
+    # RViz Top-Left Free-Space Scoreboard & Telemetry Displays
     # =========================================================================
-    def publish_rviz_hud(self, car_x, car_y):
+    def _make_lap_marker(self, stamp, marker_id, x, y, text):
+        """Creates a single-line black TEXT_VIEW_FACING marker at (x, y)."""
+        m = Marker()
+        m.header.frame_id = 'map'
+        m.header.stamp = stamp
+        m.ns = 'lap_hud'
+        m.id = marker_id
+        m.type = Marker.TEXT_VIEW_FACING
+        m.action = Marker.ADD
+        m.pose.position.x = x
+        m.pose.position.y = y
+        m.pose.position.z = 2.5
+        m.pose.orientation.w = 1.0
+        m.scale.z = 1.8
+        m.color.r = 0.0
+        m.color.g = 0.0
+        m.color.b = 0.0
+        m.color.a = 1.0
+        m.text = text
+        return m
+
+    def publish_rviz_hud(self, car_x, car_y, force_all=False):
         """
-        Renders a large scoreboard text in the TOP-RIGHT CORNER of the RViz
-        simulation viewport displaying all completed lap times in the format:
-            lap 1- 55.3sec |no colition
-            lap 2- 55.5sec |no colition
-            ...
+        Renders each lap as an independent single-line black marker in the
+        upper-left free space of the Zandvoort map (away from the track),
+        with fixed vertical spacing so new laps never overlap previous ones.
         """
         stamp = self.get_clock().now().to_msg()
         if self.current_lap_start_time:
@@ -391,84 +420,43 @@ class ReactiveFollowGap(Node):
         else:
             elapsed = 0.0
 
-        # Build the multi-line lap list for all completed laps + active lap
-        lines = []
-        for idx, t in enumerate(self.lap_times, 1):
-            lines.append(f"lap {idx}- {t:.1f}sec |no colition")
+        # Clear any legacy markers (including old yellow car marker id=2 & bold offsets) once
+        if not self._hud_cleared:
+            for old_id in (0, 1, 2, 10, 11, 12, 13):
+                clear_m = Marker()
+                clear_m.header.frame_id = 'map'
+                clear_m.header.stamp = stamp
+                clear_m.ns = 'lap_hud'
+                clear_m.id = old_id
+                clear_m.action = Marker.DELETE
+                self.marker_pub.publish(clear_m)
+            self._hud_cleared = True
+
+        # In gym_bridge.rviz (Focal Point X=32.4, Y=-6.3, Yaw=pi, Pitch=1.55):
+        # Screen UP is +X, Screen LEFT is +Y.
+        # For X > 20, the track stays within Y in [-31, +5.1].
+        # Upper-left free space: X in [39.2, 68.0], Y = 25.0 (completely clear of the path).
+        hud_x = 68.0
+        hud_y = 25.0
+        line_spacing = 3.2
+
+        if force_all:
+            for idx, t in enumerate(self.lap_times, 1):
+                line_x = hud_x - (idx - 1) * line_spacing
+                text = f"lap {idx}- {t:.1f}sec |no colition"
+                self.marker_pub.publish(self._make_lap_marker(stamp, 100 + idx, line_x, hud_y, text))
 
         if self.lap_count < self.target_laps:
             curr_lap_num = self.lap_count + 1
-            lines.append(f"lap {curr_lap_num}- {elapsed:.1f}sec |no colition")
-
-        scoreboard_text = "\n".join(lines)
-
-        # In gym_bridge.rviz (Focal Point X=32.4, Y=-6.3, Yaw=pi, Pitch=1.55):
-        # Screen UP is +X, Screen RIGHT is -Y.
-        # Top-Right Corner of the RViz viewport (fully visible inside margins):
-        hud_x = 56.5
-        hud_y = -34.0
-
-        # Clear any previously displayed background box (id = 0)
-        bg_clear = Marker()
-        bg_clear.header.frame_id = 'map'
-        bg_clear.header.stamp = stamp
-        bg_clear.ns = 'lap_hud'
-        bg_clear.id = 0
-        bg_clear.action = Marker.DELETE
-        self.marker_pub.publish(bg_clear)
-
-        # 1. Large Bold Black Top-Right Lap Scoreboard Text (id = 1 + bold stroke offsets)
-        bold_offsets = [
-            (1, 0.0, 0.0),
-            (10, 0.035, 0.0),
-            (11, -0.035, 0.0),
-            (12, 0.0, 0.035),
-            (13, 0.0, -0.035),
-        ]
-        for m_id, ox, oy in bold_offsets:
-            text_marker = Marker()
-            text_marker.header.frame_id = 'map'
-            text_marker.header.stamp = stamp
-            text_marker.ns = 'lap_hud'
-            text_marker.id = m_id
-            text_marker.type = Marker.TEXT_VIEW_FACING
-            text_marker.action = Marker.ADD
-            text_marker.pose.position.x = hud_x + ox
-            text_marker.pose.position.y = hud_y + oy
-            text_marker.pose.position.z = 2.5
-            text_marker.pose.orientation.w = 1.0
-            text_marker.scale.z = 2.25
-            text_marker.color.r = 0.0
-            text_marker.color.g = 0.0
-            text_marker.color.b = 0.0
-            text_marker.color.a = 1.0
-            text_marker.text = scoreboard_text
-            self.marker_pub.publish(text_marker)
-
-        # 2. Compact live tag following the racecar (id = 2)
-        car_marker = Marker()
-        car_marker.header.frame_id = 'map'
-        car_marker.header.stamp = stamp
-        car_marker.ns = 'lap_hud'
-        car_marker.id = 2
-        car_marker.type = Marker.TEXT_VIEW_FACING
-        car_marker.action = Marker.ADD
-        car_marker.pose.position.x = car_x
-        car_marker.pose.position.y = car_y
-        car_marker.pose.position.z = 2.0
-        car_marker.pose.orientation.w = 1.0
-        car_marker.scale.z = 1.55
-        car_marker.color.r = 1.0
-        car_marker.color.g = 0.90
-        car_marker.color.b = 0.10
-        car_marker.color.a = 1.0
-        curr_lap_disp = min(self.lap_count + 1, self.target_laps)
-        car_marker.text = f"lap {curr_lap_disp}- {elapsed:.1f}sec |no colition"
-        self.marker_pub.publish(car_marker)
+            line_x = hud_x - (curr_lap_num - 1) * line_spacing
+            text = f"lap {curr_lap_num}- {elapsed:.1f}sec |no colition"
+            self.marker_pub.publish(self._make_lap_marker(stamp, 100 + curr_lap_num, line_x, hud_y, text))
 
     def publish_telemetry(self):
-        if not self.first_odom:
-            self.publish_rviz_hud(self.prev_x, self.prev_y)
+        self._hud_tick += 1
+        if not self.first_odom and (self._hud_tick % 2 == 0):
+            # Re-publish completed laps at 1 Hz in case RViz started late; active lap at 5 Hz
+            self.publish_rviz_hud(self.prev_x, self.prev_y, force_all=(self._hud_tick % 10 == 0))
         if not self.race_started or self.race_finished:
             return
 
