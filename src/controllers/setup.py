@@ -26,6 +26,7 @@ setup(
             'purepursuit_node = controllers.purepursuit_node:main',
             'rrt_node = controllers.rrt_node:main',
             'mpc_node = controllers.mpc_node:main',
+            'opponent_node = controllers.opponent_node:main',
         ],
     },
 )

@@ -6,10 +6,12 @@ Author: Alamgir Abu Hanif
 """
 
 import math
+import os
 import sys
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
 from sensor_msgs.msg import LaserScan
@@ -17,6 +19,14 @@ from nav_msgs.msg import Odometry
 from ackermann_msgs.msg import AckermannDriveStamped
 from visualization_msgs.msg import Marker
 from std_msgs.msg import String
+
+from controllers.rl_policy import (
+    RLRacingPolicy,
+    TrackGuide,
+    OnlineLapRL,
+    default_model_path,
+)
+from controllers.racing_controller import TrackMap, OvertakingEgoController
 
 
 class ReactiveFollowGap(Node):
@@ -60,32 +70,66 @@ class ReactiveFollowGap(Node):
             String, '/lap_info', 10)
 
         # ----------------- High-Performance FTG Parameters -----------------
-        self.bubble_radius = 0.48          # Safety bubble radius (m)
+        self.bubble_radius = 0.60          # Safety bubble radius (m)
         self.max_lidar_dist = 12.0         # Gap detection forward horizon (m)
-        self.fov_deg = 135.0               # Active field of view in degrees (+/- 67.5 deg)
+        self.fov_deg = 155.0               # Active field of view in degrees (+/- 77.5 deg)
         self.min_gap_dist = 1.35           # Minimum distance threshold for free-space gaps (m)
         self.disparity_threshold = 0.28    # Disparity edge detection jump (m)
-        self.car_width_margin = 0.45       # Effective car width for disparity inflation (m)
-        self.deepest_weight = 0.76         # Weight on deepest plateau vs gap center
+        self.car_width_margin = 0.50       # Effective car width for disparity inflation (m)
+        self.deepest_weight = 0.65         # Weight on deepest plateau vs gap center
         self.steer_alpha = 0.88            # Steering responsiveness factor (at dt = 0.01s)
         self.steer_gain = 1.06             # Proportional steering gain
         self.smooth_kernel = np.ones(5, dtype=np.float32) / 5.0
 
         # ----------------- Ultra-Stable Fast Velocity Profile -----------------
-        self.v_ultra = 10.5                # Long straightaway top speed (m/s)
-        self.v_max = 9.5                   # Standard straight speed (m/s)
-        self.v_high = 8.0                  # Fast kink / exit speed (m/s)
-        self.v_sweeper = 6.6               # Sweeping curve speed (m/s)
-        self.v_medium = 5.2                # Medium corner speed (m/s)
-        self.v_tight = 4.0                 # Tight chicane speed (m/s)
-        self.v_min = 3.1                   # Sharp hairpin apex speed (m/s)
+        self.v_ultra = 11.2                # Long straightaway top speed (m/s)
+        self.v_max = 10.0                  # Standard straight speed (m/s)
+        self.v_high = 8.4                  # Fast kink / exit speed (m/s)
+        self.v_sweeper = 6.9               # Sweeping curve speed (m/s)
+        self.v_medium = 5.5                # Medium corner speed (m/s)
+        self.v_tight = 4.2                 # Tight chicane speed (m/s)
+        self.v_min = 3.2                   # Sharp hairpin apex speed (m/s)
         self.max_steering_angle = 0.4189   # Max steering angle (+/- ~24 degrees)
-        self.brake_decel_cap = 4.8         # Forward braking horizon deceleration (m/s^2)
-        self.brake_margin = 1.30           # Forward braking safety distance margin (m)
+        self.brake_decel_cap = 4.3         # Forward braking horizon deceleration (m/s^2)
+        self.brake_margin = 1.55           # Forward braking safety distance margin (m)
 
-        self.current_speed = 0.0           # Current vehicle speed (m/s)
+        self.current_speed = 0.0           # Commanded vehicle speed (m/s)
+        self.odom_speed = 0.0              # Measured vehicle speed from odometry (m/s)
+        self.odom_x = 0.0                  # Latest odometry X (m)
+        self.odom_y = 0.0                  # Latest odometry Y (m)
+        self.odom_yaw = 1.195              # Latest odometry yaw (rad)
         self.prev_steering = 0.0           # Filtered steering from previous step
         self.last_drive_time = self.get_clock().now()
+        self.lag_est = 0.03                # Estimated scan->drive latency (s)
+
+        # ----------------- Multi-Car Overtaking & Obstacle Avoidance Controller -----------------
+        self.track_map = TrackMap()
+        self.overtake_controller = OvertakingEgoController(self.track_map)
+        self.num_opps = 4
+        self.opp_poses = [None] * self.num_opps
+        self.opp_prev_ds = [5.0, 10.0, 15.0, 20.0]
+        self.overtaken_cars = set()
+        self.total_overtakes = 0
+        for i in range(self.num_opps):
+            idx = i + 1
+            self.create_subscription(
+                Odometry,
+                f'/opp_racecar_{idx}/odom',
+                lambda msg, k=i: self._opp_odom_callback(msg, k),
+                sensor_qos,
+            )
+
+        self.rl_policy = None
+        mode_str = "Frenet + LiDAR Obstacle Avoidance & Multi-Car Overtaking (5 Cars, 5 Obstacles)"
+
+        self.latest_scan = None
+        self.scan_angle_min = -2.35
+        self.scan_angle_inc = 4.7 / 1080.0
+        self.scan_stamp = None
+        self.control_timer = self.create_timer(0.01, self.control_loop)
+
+        self.track_guide = TrackGuide()
+        self.online_rl = OnlineLapRL(init_gain=1.15, min_gain=1.05, max_gain=1.25, step_up=0.015)
 
         # ----------------- Zandvoort Start/Finish Line Detection -----------------
         # Start/finish line at (0.0, 0.0) with forward track heading = 1.195 rad (~68.5 deg)
@@ -117,6 +161,7 @@ class ReactiveFollowGap(Node):
         sys.stdout.write(
             "=" * 60 + "\n"
             "🏎️  F1TENTH Ultra High-Performance Controller Initialized!\n"
+            f"🤖 Mode: {mode_str}\n"
             "📍 Assigned Track: Circuit Zandvoort | Target: 10 Clean Laps\n"
             "👨‍💻 Student: Alamgir Abu Hanif (Group 4)\n"
             + "=" * 60 + "\n\n"
@@ -247,17 +292,127 @@ class ReactiveFollowGap(Node):
         )
         return min(target_speed, max(self.v_min, brake_cap))
 
+    def _opp_odom_callback(self, msg, k):
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        self.opp_poses[k] = (float(p.x), float(p.y), yaw)
+
     # =========================================================================
-    # LIDAR Callback (Main Control Loop)
+    # LIDAR Callback & 100 Hz Control Loop
     # =========================================================================
     def lidar_callback(self, data):
+        """Stores the latest LiDAR scan (gym_bridge publishes at 250 Hz)."""
+        self.latest_scan = data.ranges
+        self.scan_angle_min = float(data.angle_min)
+        self.scan_angle_inc = float(data.angle_increment)
+        self.scan_stamp = data.header.stamp
+
+    def control_loop(self):
         """
-        Processes each incoming LiDAR scan and publishes AckermannDriveStamped.
+        Fixed 100 Hz control loop matching gym_bridge physics step.
+        Uses OvertakingEgoController with forward pose prediction & latency scaling.
         """
+        if self.latest_scan is None:
+            return
+
         now = self.get_clock().now()
         dt = (now - self.last_drive_time).nanoseconds / 1e9
-        dt = max(0.002, min(0.05, dt))
+        dt = max(0.002, min(0.15, dt))
         self.last_drive_time = now
+
+        # Estimate ROS/WSL scan->drive latency for pose prediction & safety scaling
+        try:
+            age = (now - Time.from_msg(self.scan_stamp)).nanoseconds / 1e9
+        except Exception:
+            age = 0.0
+        age = max(0.0, min(0.25, age))
+        lag_inst = age + dt + 0.01
+        if lag_inst > self.lag_est:
+            self.lag_est = 0.6 * lag_inst + 0.4 * self.lag_est
+        else:
+            self.lag_est = 0.96 * self.lag_est + 0.04 * lag_inst
+
+        ego_pose = (self.odom_x, self.odom_y, self.odom_yaw)
+        active_opps = [p for p in self.opp_poses if p is not None]
+        filtered_steering, speed_cmd = self.overtake_controller.act(
+            ego_pose,
+            self.latest_scan,
+            opp_poses=active_opps,
+            angle_min=self.scan_angle_min,
+            angle_inc=self.scan_angle_inc,
+            current_speed=self.odom_speed,
+            lead_time=min(0.08, self.lag_est),
+        )
+
+        # Gentle latency-adaptive speed cap if WSL/RViz spikes above 70 ms
+        if self.lag_est > 0.07:
+            lag_scale = max(0.60, 1.0 - 3.5 * (self.lag_est - 0.07))
+            speed_cmd = max(2.2, speed_cmd * lag_scale)
+
+        # Track live overtakes of opponent cars
+        if active_opps:
+            s_ego, _, _, _ = self.track_map.project(self.odom_x, self.odom_y)
+            for k, op in enumerate(self.opp_poses):
+                if op is None:
+                    continue
+                s_opp, _, _, _ = self.track_map.project(op[0], op[1])
+                ds = self.track_map.forward_dist(s_ego, s_opp)
+                if self.opp_prev_ds[k] > 0.0 and ds <= 0.0 and abs(self.opp_prev_ds[k] - ds) < 10.0:
+                    self.overtaken_cars.add(k + 1)
+                    self.total_overtakes += 1
+                    sys.stdout.write(
+                        f"\n🚀 OVERTAKE! Main car passed Opponent {k + 1} "
+                        f"({len(self.overtaken_cars)}/{self.num_opps} cars overtaken)\n"
+                    )
+                    sys.stdout.flush()
+                self.opp_prev_ds[k] = ds
+
+        self.current_speed = speed_cmd
+        drive_msg = AckermannDriveStamped()
+        drive_msg.header.stamp = now.to_msg()
+        drive_msg.header.frame_id = 'base_link'
+        drive_msg.drive.steering_angle = float(filtered_steering)
+        drive_msg.drive.speed = float(speed_cmd)
+        self.drive_pub.publish(drive_msg)
+        return
+
+        if self.rl_policy is not None:
+            raw_steer, raw_speed, clearance = self.rl_policy.act(
+                data.ranges,
+                self.odom_speed,
+                angle_min=data.angle_min,
+                angle_inc=data.angle_increment,
+            )
+            # Pure LiDAR decision: steering and speed come only from the scan
+            # (plus measured forward speed). No map / centerline / pose guard.
+            # Latency-adaptive speed: the policy is validated at full speed for
+            # <= 60 ms scan->drive lag; above that, speed is scaled down so the
+            # car never overshoots corners because of ROS / WSL delays.
+            try:
+                age = (now - Time.from_msg(data.header.stamp)).nanoseconds / 1e9
+            except Exception:
+                age = 0.0
+            age = max(0.0, min(0.3, age))
+            lag_inst = age + dt + 0.01
+            if lag_inst > self.lag_est:
+                self.lag_est = 0.7 * lag_inst + 0.3 * self.lag_est
+            else:
+                self.lag_est = 0.97 * self.lag_est + 0.03 * lag_inst
+            lag_scale = max(0.55, min(1.0, 1.0 - 5.0 * (self.lag_est - 0.06)))
+            filtered_steering = raw_steer
+            speed_cmd = max(2.5, raw_speed * lag_scale)
+            self.current_speed = speed_cmd
+            drive_msg = AckermannDriveStamped()
+            drive_msg.header.stamp = now.to_msg()
+            drive_msg.header.frame_id = 'base_link'
+            drive_msg.drive.steering_angle = filtered_steering
+            drive_msg.drive.speed = speed_cmd
+            self.drive_pub.publish(drive_msg)
+            return
 
         half_fov = math.radians(self.fov_deg / 2.0)
         center_idx = int((-data.angle_min) / data.angle_increment)
@@ -301,6 +456,17 @@ class ReactiveFollowGap(Node):
         effective_dist = 0.75 * raw_front + 0.25 * target_front
 
         speed_cmd = self.calculate_speed(filtered_steering, raw_front, effective_dist)
+        ftg_clearance = float(np.min(long_ranges[min_i:max_i]))
+        filtered_steering, speed_cmd, _, _ = self.track_guide.guard_control(
+            self.odom_x,
+            self.odom_y,
+            self.odom_yaw,
+            filtered_steering,
+            speed_cmd,
+            current_speed=self.odom_speed,
+            clearance=ftg_clearance,
+            dt=dt,
+        )
         self.current_speed = speed_cmd
 
         # Publish drive command
@@ -321,6 +487,14 @@ class ReactiveFollowGap(Node):
         """
         x = data.pose.pose.position.x
         y = data.pose.pose.position.y
+        q = data.pose.pose.orientation
+        self.odom_x = x
+        self.odom_y = y
+        self.odom_yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        self.odom_speed = float(data.twist.twist.linear.x)
         curr_time = self.get_clock().now()
 
         if self.first_odom:
@@ -361,6 +535,7 @@ class ReactiveFollowGap(Node):
 
             avg_lap_spd = self.total_lap_distance / max(1.0, lap_seconds)
             avg_kmh = avg_lap_spd * 3.6
+            rl_upd = self.online_rl.update_after_lap()
 
             star_txt = " ⭐ NEW FASTEST LAP!" if is_fastest else ""
             sys.stdout.write(
@@ -370,6 +545,7 @@ class ReactiveFollowGap(Node):
                 f"   ⚡ Average Spd: {avg_lap_spd:5.2f} m/s ({avg_kmh:4.1f} km/h)\n"
                 f"   📏 Distance   : {self.total_lap_distance:5.1f} m\n"
                 f"   🏆 Best Lap   : {self.best_lap_time:6.2f} s (Lap {self.best_lap_num})\n"
+                f"   🧠 Online RL  : {rl_upd['action']} | speed gain {rl_upd['prev_gain']:.3f} -> {rl_upd['new_gain']:.3f} (min_clear={rl_upd['min_clear']:.2f}m)\n"
                 + "=" * 60 + "\n\n"
             )
             sys.stdout.flush()
@@ -473,8 +649,9 @@ class ReactiveFollowGap(Node):
             f"🏎️ [LAP {current_lap:2d}/{self.target_laps}] "
             f"⏱️ Timer: {elapsed:6.1f} s | "
             f"⚡ Speed: {self.current_speed:4.1f} m/s ({speed_kmh:4.1f} km/h) | "
+            f"🚀 Overtaken: {len(self.overtaken_cars)}/{self.num_opps} | "
             f"🏆 Best: {best_str:<17} | "
-            f"📏 Lap Dist: {self.total_lap_distance:5.1f} m"
+            f"📏 Dist: {self.total_lap_distance:5.1f} m"
         )
         sys.stdout.write(f"\r{info_str}")
         sys.stdout.flush()

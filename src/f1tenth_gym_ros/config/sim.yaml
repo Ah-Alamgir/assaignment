@@ -1,24 +1,5 @@
 # MIT License
-
 # Copyright (c) 2020 Hongrui Zheng
-
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
 
 bridge:
   ros__parameters:
@@ -36,27 +17,42 @@ bridge:
 
     # transform related
     scan_distance_to_base_link: 0.0
-    
+
     # laserscan parameters
     scan_fov: 4.7
     scan_beams: 1080
 
-    # map parameters
-    map_path: '/mnt/d/assaignment/src/f1tenth_gym_ros/maps/Zandvoort_map'
+    # map parameters (Zandvoort with 5 shaped obstacles)
+    map_path: '/mnt/d/assaignment/src/f1tenth_gym_ros/maps/Zandvoort_obs_map'
     map_img_ext: '.png'
 
-    # opponent parameters
-    num_agent: 1
+    # 5 agents total: 1 main (ego) car (last) + 4 opponent cars ahead, 5 m apart
+    num_agent: 5
 
-    # ego starting pose on map
+    # ego (main car, last in the 5-car grid at s = 0 m)
     sx: 0.0
     sy: 0.0
     stheta: 1.195
 
-    # opp starting pose on map
-    sx1: 9.5
-    sy1: 8.5
-    stheta1: 3.14
+    # opp 1 (s = 5.0 m ahead of ego)
+    sx1: 1.835
+    sy1: 4.651
+    stheta1: 1.195
+
+    # opp 2 (s = 10.0 m ahead of ego)
+    sx2: 3.668
+    sy2: 9.303
+    stheta2: 1.196
+
+    # opp 3 (s = 15.0 m ahead of ego)
+    sx3: 5.498
+    sy3: 13.956
+    stheta3: 1.196
+
+    # opp 4 (s = 20.0 m ahead of ego)
+    sx4: 7.328
+    sy4: 18.609
+    stheta4: 1.196
 
     # teleop
     kb_teleop: False

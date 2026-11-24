@@ -23,17 +23,17 @@ cd "$WORKSPACE_DIR"
 
 cleanup() {
     echo -e "\n\033[1;33m[!] Stopping simulation and RViz2...\033[0m"
-    pkill -f "gap_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
+    pkill -f "gap_node|opponent_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
     sleep 0.3
-    pkill -9 -f "gap_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
+    pkill -9 -f "gap_node|opponent_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
     exit 0
 }
 trap cleanup SIGINT SIGTERM
 
 # Clean up any leftover processes from previous runs
-pkill -f "gap_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
+pkill -f "gap_node|opponent_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
 sleep 0.3
-pkill -9 -f "gap_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
+pkill -9 -f "gap_node|opponent_node|gym_bridge|rviz2|map_server|lifecycle_manager|robot_state_publisher" 2>/dev/null
 sleep 0.5
 
 # Source ROS 2 environment
@@ -90,7 +90,11 @@ except Exception:
     pass
 EOF
 
-# Start Follow-the-Gap Controller with live telemetry and lap timer in foreground
+# Start 4 Opponent Cars Controller in background
+ros2 run controllers opponent_node > /tmp/f1tenth_opponents.log 2>&1 &
+OPP_PID=$!
+
+# Start Main Car Overtaking & Obstacle-Avoidance Controller with live telemetry in foreground
 ros2 run controllers gap_node
 
 # Keep RViz2 open if controller exits naturally until user presses Ctrl+C
