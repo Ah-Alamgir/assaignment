@@ -120,7 +120,7 @@ class ReactiveFollowGap(Node):
             )
 
         self.rl_policy = None
-        mode_str = "Frenet + LiDAR Obstacle Avoidance & Multi-Car Overtaking (5 Cars, 5 Obstacles)"
+        mode_str = "[Option 2] Min-Curvature Racing Line + Adaptive Stanley Controller"
 
         self.latest_scan = None
         self.scan_angle_min = -2.35

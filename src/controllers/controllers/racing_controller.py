@@ -1,30 +1,25 @@
 #!/usr/bin/env python3
 """
-Multi-Car Racing, Obstacle Avoidance & Overtaking Controllers
+OPTION 2: Minimum-Curvature Obstacle-Aware Racing Line
+        + Forward-Backward Friction-Circle Velocity Profile
+        + Adaptive Stanley Front-Axle Steering Controller
 for F1TENTH Circuit Zandvoort (5 cars + 5 shaped obstacles).
-
-Provides:
-  - TrackMap: Fast Frenet (s, d) projection, curvature lookup, and obstacle awareness.
-  - OpponentController: Smooth, collision-free lane-keeping + obstacle avoidance
-    + car-following for the 4 opponent cars.
-  - OvertakingEgoController: High-speed racing + obstacle avoidance + dynamic
-    multi-car overtaking with LiDAR safety shield for the main (ego) car.
 """
 
 import json
 import math
 import os
 import numpy as np
+from scipy.optimize import minimize
 
 
 MAX_STEER = 0.4189
 WHEELBASE = 0.3302
-TRACK_HALF_WIDTH = 1.02  # Conservative usable half-width (actual ~1.05 m)
-CAR_HALF_WIDTH = 0.16    # Actual car width ~0.31 m
+TRACK_HALF_WIDTH = 1.02
+CAR_HALF_WIDTH = 0.16
 
 
 def _find_repo_file(rel_path):
-    """Locate a file relative to the workspace root (works in src/ and install/)."""
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(here, '..', '..', '..', rel_path),
@@ -44,7 +39,7 @@ def _wrap_angle(a):
 
 
 class TrackMap:
-    """Centerline geometry, Frenet projection, curvature, and static obstacle registry."""
+    """Centerline + Minimum-Curvature Obstacle-Aware Racing Line + Friction-Circle Speed Profile."""
 
     def __init__(self, centerline_path=None, obstacles_path=None):
         if centerline_path is None:
@@ -58,82 +53,132 @@ class TrackMap:
         self.xy = pts[:, :2].astype(np.float64)
         self.n = len(self.xy)
 
-        # Arc length s along closed loop
         diffs = np.diff(self.xy, axis=0)
         ds = np.hypot(diffs[:, 0], diffs[:, 1])
         self.s = np.concatenate([[0.0], np.cumsum(ds)])
         closing = float(math.hypot(self.xy[0, 0] - self.xy[-1, 0], self.xy[0, 1] - self.xy[-1, 1]))
         self.length = float(self.s[-1] + closing)
 
-        # Tangent heading and curvature (periodic)
         x_ext = np.concatenate([self.xy[-2:, 0], self.xy[:, 0], self.xy[:2, 0]])
         y_ext = np.concatenate([self.xy[-2:, 1], self.xy[:, 1], self.xy[:2, 1]])
         dx = np.gradient(x_ext)[2:-2]
         dy = np.gradient(y_ext)[2:-2]
         self.theta = np.arctan2(dy, dx)
-        self.nx = -np.sin(self.theta)  # Left unit normal
+        self.nx = -np.sin(self.theta)
         self.ny = np.cos(self.theta)
 
         theta_unwrapped = np.unwrap(self.theta)
         ds_mean = max(1e-6, self.length / self.n)
-        dtheta = np.gradient(theta_unwrapped)
-        # Smooth curvature with a 5-point window
-        raw_kappa = dtheta / ds_mean
-        kernel = np.ones(5) / 5.0
+        raw_kappa = np.gradient(theta_unwrapped) / ds_mean
         pad_k = np.concatenate([raw_kappa[-2:], raw_kappa, raw_kappa[:2]])
-        self.kappa = np.convolve(pad_k, kernel, mode='valid')
+        self.kappa = np.convolve(pad_k, np.ones(5) / 5.0, mode='valid')
 
-        # Load static obstacles
         self.obstacles = []
         if obstacles_path and os.path.exists(obstacles_path):
             with open(obstacles_path, 'r') as f:
                 self.obstacles = json.load(f)
 
-        # Precompute physics-based forward-backward racing speed profile
-        # Tuned to stay 100% collision-free even under 50-80 ms ROS/WSL latency
-        self.v_profile = self._build_speed_profile(
-            v_max=10.8,
-            a_lat_max=2.9,
-            a_brake=4.2,
-            a_accel=8.0,
-            obs_speed=4.6,
+        self.race_d, self.race_xy, self.race_theta, self.race_kappa = self._compute_min_curvature_line(
+            max_lat=0.30
         )
 
-    def _build_speed_profile(self, v_max=11.8, a_lat_max=4.2, a_brake=5.2, a_accel=7.5, obs_speed=5.4):
-        """
-        Compute a closed-loop forward-backward optimal velocity profile:
-          1. Lateral grip limit from smoothed curvature: v <= sqrt(a_lat_max / |kappa|)
-          2. Static obstacle zone speed cap
-          3. Backward braking pass so the car brakes smoothly BEFORE every corner & obstacle
-          4. Forward acceleration pass for smooth throttle ramp-up
-        """
+        self.v_profile = self._build_speed_profile(
+            kappa_arr=self.race_kappa,
+            xy_arr=self.race_xy,
+            v_max=11.0,
+            a_lat_max=2.95,
+            a_brake=4.1,
+            a_accel=8.0,
+            obs_speed=4.7,
+        )
+
+    def _compute_min_curvature_line(self, max_lat=0.30, stride=6):
+        n = self.n
+        ctrl_idx = np.arange(0, n, stride)
+        m = len(ctrl_idx)
+
+        cx = self.xy[ctrl_idx, 0]
+        cy = self.xy[ctrl_idx, 1]
+        cnx = self.nx[ctrl_idx]
+        cny = self.ny[ctrl_idx]
+        cs = self.s[ctrl_idx]
+
+        lb = np.full(m, -max_lat, dtype=np.float64)
+        ub = np.full(m, +max_lat, dtype=np.float64)
+        x0 = np.zeros(m, dtype=np.float64)
+
+        for obs in self.obstacles:
+            s_obs = float(obs['s'])
+            obs_lat = float(obs['lat'])
+            for j in range(m):
+                ds_o = self.forward_dist(float(cs[j]), s_obs)
+                if -2.5 <= ds_o <= 4.5:
+                    if obs_lat > 0.0:
+                        lb[j], ub[j] = -0.50, -0.38
+                        x0[j] = -0.45
+                    else:
+                        lb[j], ub[j] = +0.38, +0.50
+                        x0[j] = +0.45
+
+        def objective(alpha):
+            px = cx + alpha * cnx
+            py = cy + alpha * cny
+            ddx = np.roll(px, -1) - 2.0 * px + np.roll(px, 1)
+            ddy = np.roll(py, -1) - 2.0 * py + np.roll(py, 1)
+            da = np.roll(alpha, -1) - alpha
+            return float(np.sum(ddx * ddx + ddy * ddy)) + 0.08 * float(np.sum(da * da))
+
+        res = minimize(objective, x0, method='L-BFGS-B', bounds=list(zip(lb, ub)), options={'maxiter': 80})
+        alpha_ctrl = res.x
+
+        s_ext = np.concatenate([cs - self.length, cs, cs + self.length])
+        a_ext = np.concatenate([alpha_ctrl, alpha_ctrl, alpha_ctrl])
+        race_d = np.interp(self.s, s_ext, a_ext)
+        pad = np.concatenate([race_d[-3:], race_d, race_d[:3]])
+        race_d = np.convolve(pad, np.ones(7) / 7.0, mode='valid')
+
+        race_xy = np.column_stack([
+            self.xy[:, 0] + race_d * self.nx,
+            self.xy[:, 1] + race_d * self.ny,
+        ])
+
+        rx_ext = np.concatenate([race_xy[-2:, 0], race_xy[:, 0], race_xy[:2, 0]])
+        ry_ext = np.concatenate([race_xy[-2:, 1], race_xy[:, 1], race_xy[:2, 1]])
+        rdx = np.gradient(rx_ext)[2:-2]
+        rdy = np.gradient(ry_ext)[2:-2]
+        race_theta = np.arctan2(rdy, rdx)
+        rth_u = np.unwrap(race_theta)
+        rds = np.maximum(1e-4, np.hypot(rdx, rdy))
+        rk = np.gradient(rth_u) / rds
+        pad_rk = np.concatenate([rk[-3:], rk, rk[:3]])
+        race_kappa = np.convolve(pad_rk, np.ones(7) / 7.0, mode='valid')
+        return race_d, race_xy, race_theta, race_kappa
+
+    def _build_speed_profile(self, kappa_arr, xy_arr, v_max=11.0, a_lat_max=2.95, a_brake=4.1, a_accel=8.0, obs_speed=4.7):
         n = self.n
         ds_arr = np.empty(n, dtype=np.float64)
         for i in range(n):
             nxt = (i + 1) % n
             ds_arr[i] = max(1e-3, float(math.hypot(
-                self.xy[nxt, 0] - self.xy[i, 0],
-                self.xy[nxt, 1] - self.xy[i, 1],
+                xy_arr[nxt, 0] - xy_arr[i, 0],
+                xy_arr[nxt, 1] - xy_arr[i, 1],
             )))
 
-        # Use slightly wider curvature window for stability at high speed
-        k_abs = np.abs(self.kappa)
+        k_abs = np.abs(kappa_arr)
         pad = np.concatenate([k_abs[-3:], k_abs, k_abs[:3]])
         k_smooth = np.convolve(pad, np.ones(7) / 7.0, mode='valid')
         k_eff = np.maximum(k_abs, k_smooth)
 
         v = np.minimum(v_max, np.sqrt(a_lat_max / (k_eff + 1e-4)))
-        v = np.maximum(v, 3.2)
+        v = np.maximum(v, 3.3)
 
-        # Cap speed across the full static obstacle lane-shift zone so braking finishes before shifting
         for obs in self.obstacles:
             s_obs = float(obs['s'])
             for i in range(n):
                 ds_o = self.forward_dist(float(self.s[i]), s_obs)
-                if -2.0 <= ds_o <= 8.5:
+                if -2.0 <= ds_o <= 7.5:
                     v[i] = min(v[i], obs_speed)
 
-        # Backward braking pass (2 full loops to guarantee wrap-around convergence)
         for _ in range(2):
             for i in range(n - 1, -1, -1):
                 nxt = (i + 1) % n
@@ -141,7 +186,6 @@ class TrackMap:
                 if v[i] > v_allow:
                     v[i] = v_allow
 
-        # Forward acceleration pass (2 full loops)
         for _ in range(2):
             for i in range(n):
                 nxt = (i + 1) % n
@@ -154,20 +198,20 @@ class TrackMap:
     def profile_speed(self, idx):
         return float(self.v_profile[idx % self.n])
 
+    def race_lat(self, idx):
+        return float(self.race_d[idx % self.n])
+
     def wrap_s(self, s_val):
         return s_val % self.length
 
     def forward_dist(self, s_from, s_to):
-        """Signed forward distance along track from s_from to s_to in (-L/2, L/2]."""
         d = (s_to - s_from) % self.length
         if d > 0.5 * self.length:
             d -= self.length
         return d
 
     def project(self, x, y, hint_idx=None):
-        """Project world (x, y) to Frenet (s, d, idx, track_theta)."""
         if hint_idx is not None:
-            # Local search window (+/- 25 points) for O(1) speed
             window = (np.arange(hint_idx - 25, hint_idx + 26) % self.n)
             dx = self.xy[window, 0] - x
             dy = self.xy[window, 1] - y
@@ -184,7 +228,6 @@ class TrackMap:
             dy = self.xy[:, 1] - y
             idx = int(np.argmin(dx * dx + dy * dy))
 
-        # Project onto tangent/normal at idx
         rx = x - self.xy[idx, 0]
         ry = y - self.xy[idx, 1]
         tx = math.cos(self.theta[idx])
@@ -195,7 +238,6 @@ class TrackMap:
         return s_val, lat, idx, float(self.theta[idx])
 
     def frenet_to_world(self, s_target, d_lat):
-        """Convert Frenet (s, d_lat) to world (x, y, track_theta)."""
         s_w = self.wrap_s(s_target)
         idx = int(np.searchsorted(self.s, s_w)) - 1
         idx = max(0, min(self.n - 1, idx))
@@ -210,18 +252,12 @@ class TrackMap:
         return cx + d_lat * nx, cy + d_lat * ny, th
 
     def max_abs_kappa_ahead(self, s_curr, dist_ahead=10.0):
-        """Maximum absolute curvature over [s_curr, s_curr + dist_ahead]."""
         i0 = int(np.searchsorted(self.s, self.wrap_s(s_curr))) % self.n
         steps = max(2, int(dist_ahead / (self.length / self.n)))
         idxs = (np.arange(i0, i0 + steps) % self.n)
         return float(np.max(np.abs(self.kappa[idxs])))
 
     def obstacle_safe_lane(self, s_curr, lookahead_front=8.5, lookbehind=2.2):
-        """
-        Check if any static obstacle is near s_curr.
-        Returns (has_obs, safe_d, min_ds) where safe_d is the center of the open lane
-        on the opposite side of the obstacle.
-        """
         best_obs = None
         best_abs_ds = 1e9
         for obs in self.obstacles:
@@ -233,15 +269,11 @@ class TrackMap:
         if best_obs is None:
             return False, 0.0, 99.0
         obs, ds = best_obs
-        obs_lat = float(obs['lat'])
-        # Obstacle is at +0.42 (left) -> pass on right at -0.46 (exact center of open lane)
-        # Obstacle is at -0.42 (right) -> pass on left at +0.46
-        safe_d = -0.46 if obs_lat > 0.0 else +0.46
+        safe_d = -0.46 if float(obs['lat']) > 0.0 else +0.46
         return True, safe_d, ds
 
 
 def _pure_pursuit_steer(x, y, yaw, tx, ty, lookahead):
-    """Compute Ackermann steering angle toward world target (tx, ty)."""
     dx = tx - x
     dy = ty - y
     cos_y = math.cos(-yaw)
@@ -254,11 +286,19 @@ def _pure_pursuit_steer(x, y, yaw, tx, ty, lookahead):
     return float(np.clip(steer, -MAX_STEER, MAX_STEER))
 
 
+def _stanley_steer(yaw, path_theta, lat_actual, lat_target, path_kappa, speed, k_e=1.15, k_soft=3.2):
+    """
+    Adaptive Stanley front-axle steering law with curvature feedforward & phase-lag damping:
+      delta = 0.72 * psi_err + atan2(k_e * e_ct, v + k_soft) + 0.55 * atan(L * kappa)
+    """
+    psi_err = _wrap_angle(path_theta - yaw)
+    e_ct = lat_target - lat_actual
+    cross_term = math.atan2(k_e * e_ct, max(0.5, float(speed)) + k_soft)
+    ff_term = math.atan(WHEELBASE * path_kappa)
+    return float(np.clip(0.72 * psi_err + cross_term + 0.55 * ff_term, -MAX_STEER, MAX_STEER))
+
+
 def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1.5):
-    """
-    Lightweight LiDAR safety shield:
-    Prevents wall/obstacle/car collisions if anything unexpected enters close range.
-    """
     if ranges is None or len(ranges) == 0:
         return steer, speed
     arr = np.asarray(ranges, dtype=np.float32)
@@ -267,7 +307,6 @@ def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1
     center = int(round((-angle_min) / angle_inc))
     center = max(0, min(n - 1, center))
 
-    # Side clearance repulsion (avoid grazing walls or cars at +/- 25..75 deg)
     i_l1 = min(n - 1, center + int(math.radians(22) / angle_inc))
     i_l2 = min(n - 1, center + int(math.radians(75) / angle_inc))
     i_r1 = max(0, center - int(math.radians(75) / angle_inc))
@@ -279,11 +318,10 @@ def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1
     repulse = 0.0
     side_thresh = 0.42
     if left_min < side_thresh:
-        repulse -= 0.65 * (side_thresh - left_min) / side_thresh
+        repulse -= 0.62 * (side_thresh - left_min) / side_thresh
     if right_min < side_thresh:
-        repulse += 0.65 * (side_thresh - right_min) / side_thresh
+        repulse += 0.62 * (side_thresh - right_min) / side_thresh
 
-    # Narrow front cone (+/- 10 deg) emergency check
     cone = max(1, int(math.radians(10.0) / angle_inc))
     front_slice = arr[max(0, center - cone):min(n, center + cone + 1)]
     front_min = float(np.min(front_slice)) if len(front_slice) > 0 else 10.0
@@ -300,12 +338,7 @@ def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1
 
 
 class OpponentController:
-    """
-    Safe, smooth, collision-free controller for an opponent car.
-    Holds a clean cruising lane (slightly right of centerline on open stretches,
-    smoothly weaving around all 5 static obstacles) and yields longitudinal spacing
-    if another car is directly ahead.
-    """
+    """Safe, smooth, collision-free controller for the 4 opponent cars."""
 
     def __init__(self, track_map, car_id=1, base_speed=3.5, preferred_lane=-0.26):
         self.track = track_map
@@ -321,14 +354,10 @@ class OpponentController:
         s, d, idx, _ = self.track.project(x, y, self.hint_idx)
         self.hint_idx = idx
 
-        # 1. Choose target lateral lane (obstacle avoidance overrides preferred lane)
-        has_obs, safe_d, obs_ds = self.track.obstacle_safe_lane(s, lookahead_front=8.0, lookbehind=1.8)
+        has_obs, safe_d, _ = self.track.obstacle_safe_lane(s, lookahead_front=8.0, lookbehind=1.8)
         desired_d = safe_d if has_obs else self.preferred_lane
+        self.curr_lat_target += float(np.clip(desired_d - self.curr_lat_target, -0.05, 0.05))
 
-        # Smooth lateral lane transition
-        self.curr_lat_target += np.clip(desired_d - self.curr_lat_target, -0.05, 0.05)
-
-        # 2. Curvature-based speed profile
         max_k = self.track.max_abs_kappa_ahead(s, dist_ahead=7.5)
         if max_k > 0.22:
             speed = min(self.base_speed, 2.4)
@@ -342,23 +371,18 @@ class OpponentController:
         if has_obs:
             speed = min(speed, 2.8)
 
-        # 3. Car-following safety: never rear-end another car in the same lane
         if other_poses:
             for op in other_poses:
                 os_s, os_d, _, _ = self.track.project(float(op[0]), float(op[1]))
                 ds = self.track.forward_dist(s, os_s)
                 if 0.2 < ds < 3.2 and abs(os_d - d) < 0.55:
-                    # Slow down smoothly to maintain safe gap
                     gap_speed = max(1.2, (ds - 1.1) * 1.6)
                     speed = min(speed, gap_speed)
 
-        # 4. Pure-pursuit steering
         lookahead = float(np.clip(0.95 + 0.22 * speed, 1.0, 2.1))
         tx, ty, _ = self.track.frenet_to_world(s + lookahead, self.curr_lat_target)
         raw_steer = _pure_pursuit_steer(x, y, yaw, tx, ty, lookahead)
         steer = 0.72 * raw_steer + 0.28 * self.prev_steer
-
-        # 5. LiDAR safety shield
         steer, speed = _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1.0)
         self.prev_steer = steer
         return steer, speed
@@ -366,8 +390,7 @@ class OpponentController:
 
 class OvertakingEgoController:
     """
-    High-speed racing, obstacle avoidance, and dynamic multi-car overtaking
-    controller for the main (ego) car.
+    OPTION 2: Minimum-Curvature Racing Line + Friction-Circle Profile + Adaptive Stanley Controller.
     """
 
     def __init__(self, track_map):
@@ -375,109 +398,102 @@ class OvertakingEgoController:
         self.hint_idx = None
         self.curr_lat_target = 0.0
         self.prev_steer = 0.0
-        self.overtaking_state = 'CRUISE'  # 'CRUISE', 'OVERTAKE_L', 'OVERTAKE_R', 'FOLLOW', 'OBSTACLE'
+        self.overtaking_state = 'RACELINE'
 
     def act(self, pose, ranges, opp_poses=None, angle_min=-2.35, angle_inc=4.7 / 1080.0, current_speed=None, lead_time=0.05):
         x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
-        # Lead-time pose prediction compensates for ROS/WSL scan->drive latency
         v_est = float(current_speed) if current_speed is not None else 4.0
-        if lead_time > 0.0 and v_est > 0.5:
-            x_pred = x + v_est * math.cos(yaw) * lead_time
-            y_pred = y + v_est * math.sin(yaw) * lead_time
-        else:
-            x_pred, y_pred = x, y
-        s, d, idx, _ = self.track.project(x_pred, y_pred, self.hint_idx)
+
+        # Front-axle pose + lead-time prediction for Stanley controller
+        lead_dist = WHEELBASE + max(0.0, v_est * lead_time)
+        xf = x + lead_dist * math.cos(yaw)
+        yf = y + lead_dist * math.sin(yaw)
+
+        s, d, idx, track_th = self.track.project(xf, yf, self.hint_idx)
         self.hint_idx = idx
 
-        # 1. Check static obstacles ahead
-        has_obs, obs_safe_d, obs_ds = self.track.obstacle_safe_lane(s, lookahead_front=8.5, lookbehind=2.0)
+        has_obs, obs_safe_d, _ = self.track.obstacle_safe_lane(s, lookahead_front=8.5, lookbehind=2.0)
 
-        # 2. Find closest opponent car ahead (or alongside)
         nearest_opp = None
         nearest_ds = 999.0
         if opp_poses:
             for op in opp_poses:
                 os_s, os_d, _, _ = self.track.project(float(op[0]), float(op[1]))
                 ds = self.track.forward_dist(s, os_s)
-                if -1.2 <= ds <= 13.0:
-                    if ds < nearest_ds:
-                        nearest_ds = ds
-                        nearest_opp = (os_s, os_d, ds)
+                if -1.2 <= ds <= 13.0 and ds < nearest_ds:
+                    nearest_ds = ds
+                    nearest_opp = (os_s, os_d, ds)
 
-        # 3. Curvature ahead & physics-based forward-backward racing speed
         near_k = self.track.max_abs_kappa_ahead(s, dist_ahead=11.0)
         target_speed = self.track.profile_speed(idx)
-
-        # 4. Lane selection & overtaking logic
-        desired_d = 0.0
-        self.overtaking_state = 'CRUISE'
+        desired_d = self.track.race_lat(idx)
+        self.overtaking_state = 'RACELINE'
 
         if has_obs:
-            # Static obstacle zone [-2.0m, +8.5m]: strictly hold the open lane and follow any car ahead
             desired_d = obs_safe_d
-            target_speed = min(target_speed, 4.6)
+            target_speed = min(target_speed, 4.7)
             self.overtaking_state = 'OBSTACLE'
             if nearest_opp is not None and 0.0 < nearest_opp[2] < 6.5:
                 follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, nearest_opp[2] - 1.7)) + 2.0 * 2.0)
                 target_speed = min(target_speed, follow_v)
         elif nearest_opp is not None:
             os_s, os_d, ds = nearest_opp
-            # Check if an obstacle is near the opponent car (matching opponent's 8m lookahead + margin)
             opp_near_obs, opp_obs_safe_d, _ = self.track.obstacle_safe_lane(
                 os_s, lookahead_front=9.5, lookbehind=2.8
             )
             if opp_near_obs:
-                # Do NOT squeeze 2 cars beside a static obstacle: follow safely on obstacle's open side
                 desired_d = opp_obs_safe_d
                 self.overtaking_state = 'FOLLOW'
-                if ds > 0.0 and ds < 7.5:
+                if 0.0 < ds < 7.5:
                     follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.7)) + 2.0 * 2.0)
                     target_speed = min(target_speed, follow_v)
-            elif near_k > 0.15 and ds > 0.6:
-                # Tight corner/hairpin ahead: wait until corner exit to pass cleanly
+            elif near_k > 0.16 and ds > 0.6:
                 desired_d = float(np.clip(os_d, -0.35, 0.35))
                 self.overtaking_state = 'FOLLOW'
                 if ds < 7.5:
                     follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.6)) + 2.2 * 2.2)
                     target_speed = min(target_speed, follow_v)
             else:
-                # Clear to overtake! Pick the wider open side relative to the opponent
                 left_room = TRACK_HALF_WIDTH - os_d
                 right_room = TRACK_HALF_WIDTH + os_d
-                if left_room >= right_room:
-                    desired_d = +0.44
-                    self.overtaking_state = 'OVERTAKE_L'
-                else:
-                    desired_d = -0.44
-                    self.overtaking_state = 'OVERTAKE_R'
+                desired_d = +0.44 if left_room >= right_room else -0.44
+                self.overtaking_state = 'OVERTAKE_L' if desired_d > 0 else 'OVERTAKE_R'
 
-                # Smoothly cap passing speed when near/alongside another car for crisp lateral control
-                pass_cap = math.sqrt(5.4 * 5.4 + 2.0 * 4.2 * max(0.0, ds - 3.5))
+                pass_cap = math.sqrt(5.5 * 5.5 + 2.0 * 4.2 * max(0.0, ds - 3.5))
                 target_speed = min(target_speed, pass_cap)
 
-                # Ensure full lateral clearance BEFORE pulling alongside the opponent
                 lat_sep = abs(d - os_d)
-                if 0.0 < ds < 4.5 and lat_sep < 0.62:
+                if 0.0 < ds < 4.5 and lat_sep < 0.60:
                     yield_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.5)) + 2.0 * 2.0)
                     target_speed = min(target_speed, yield_v)
 
-                # Also respect any static obstacle we are currently passing
-                if has_obs and obs_ds < 3.5:
-                    desired_d = obs_safe_d
-                    target_speed = min(target_speed, 4.6)
-
-        # Smooth lateral lane change (gentle enough to never overshoot walls even with ROS lag)
         lat_step = 0.022 if self.overtaking_state in ('OVERTAKE_L', 'OVERTAKE_R', 'OBSTACLE') else 0.018
         self.curr_lat_target += float(np.clip(desired_d - self.curr_lat_target, -lat_step, lat_step))
         self.curr_lat_target = float(np.clip(self.curr_lat_target, -0.48, 0.48))
 
-        # 6. Speed-adaptive pure-pursuit steering (evaluated from predicted pose)
-        lookahead = float(np.clip(1.05 + 0.19 * target_speed, 1.35, 2.95))
-        tx, ty, _ = self.track.frenet_to_world(s + lookahead, self.curr_lat_target)
-        raw_steer = _pure_pursuit_steer(x_pred, y_pred, yaw, tx, ty, lookahead)
-        steer = 0.78 * raw_steer + 0.22 * self.prev_steer
+        # Stanley front-axle steering evaluated slightly ahead for smooth corner turn-in
+        la_s = self.track.wrap_s(s + float(np.clip(0.35 + 0.06 * target_speed, 0.45, 1.15)))
+        la_idx = int(np.searchsorted(self.track.s, la_s)) % self.track.n
+        path_th = float(self.track.race_theta[la_idx]) if self.overtaking_state == 'RACELINE' else float(self.track.theta[la_idx])
+        path_k = float(self.track.race_kappa[la_idx]) if self.overtaking_state == 'RACELINE' else float(self.track.kappa[la_idx])
 
-        # 7. LiDAR safety shield
+        stanley_cmd = _stanley_steer(
+            yaw=yaw,
+            path_theta=path_th,
+            lat_actual=d,
+            lat_target=self.curr_lat_target,
+            path_kappa=path_k,
+            speed=max(v_est, 1.0),
+            k_e=1.15,
+            k_soft=3.2,
+        )
+        # Light speed-adaptive pure-pursuit stabilizer damps high-speed straightaway weave under ROS lag
+        pp_la = float(np.clip(1.0 + 0.24 * target_speed, 1.35, 3.20))
+        tx, ty, _ = self.track.frenet_to_world(self.track.wrap_s(s + pp_la), self.curr_lat_target)
+        pp_cmd = _pure_pursuit_steer(xf, yf, yaw, tx, ty, pp_la)
+        raw_steer = 0.55 * stanley_cmd + 0.45 * pp_cmd
+        steer = 0.68 * raw_steer + 0.32 * self.prev_steer
+
         steer, target_speed = _lidar_safety_shield(
             ranges, angle_min, angle_inc, steer, target_speed, min_speed=1.5
         )
