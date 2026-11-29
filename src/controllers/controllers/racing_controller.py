@@ -79,17 +79,27 @@ class TrackMap:
                 self.obstacles = json.load(f)
 
         self.race_d, self.race_xy, self.race_theta, self.race_kappa = self._compute_min_curvature_line(
-            max_lat=0.30
+            max_lat=0.22
         )
 
         self.v_profile = self._build_speed_profile(
             kappa_arr=self.race_kappa,
             xy_arr=self.race_xy,
-            v_max=11.0,
-            a_lat_max=2.95,
+            v_max=11.8,
+            a_lat_max=4.3,
             a_brake=4.1,
-            a_accel=8.0,
-            obs_speed=4.7,
+            a_accel=8.5,
+            obs_speed=8.2,
+        )
+
+        self.off_line_v_profile = self._build_speed_profile(
+            kappa_arr=self.kappa,
+            xy_arr=self.xy,
+            v_max=11.0,
+            a_lat_max=3.45,
+            a_brake=3.9,
+            a_accel=8.5,
+            obs_speed=8.2,
         )
 
     def _compute_min_curvature_line(self, max_lat=0.30, stride=6):
@@ -197,6 +207,9 @@ class TrackMap:
 
     def profile_speed(self, idx):
         return float(self.v_profile[idx % self.n])
+
+    def off_line_speed(self, idx):
+        return float(self.off_line_v_profile[idx % self.n])
 
     def race_lat(self, idx):
         return float(self.race_d[idx % self.n])
@@ -337,6 +350,53 @@ def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1
     return steer_out, speed
 
 
+def _ego_follow_speed(ds_gap):
+    if ds_gap <= 1.40:
+        return 0.4
+    if ds_gap < 2.25:
+        return 0.4 + 1.6 * (ds_gap - 1.40) / 0.85
+    return math.sqrt(2.0 * 2.0 + 2.0 * 3.6 * (ds_gap - 2.25))
+
+
+def _ego_safety_shield(ranges, angle_min, angle_inc, steer, speed, d_track, min_speed=1.8):
+    if ranges is None or len(ranges) == 0 or angle_inc <= 0.0:
+        return steer, speed
+    arr = np.nan_to_num(np.asarray(ranges, dtype=np.float32), nan=10.0, posinf=30.0, neginf=0.0)
+    n = len(arr)
+    center = max(0, min(n - 1, int(round((-angle_min) / angle_inc))))
+
+    i_l1 = min(n - 1, center + int(math.radians(20.0) / angle_inc))
+    i_l2 = min(n - 1, center + int(math.radians(75.0) / angle_inc))
+    i_r1 = max(0, center - int(math.radians(75.0) / angle_inc))
+    i_r2 = max(0, center - int(math.radians(20.0) / angle_inc))
+
+    left_min = float(np.min(arr[i_l1:i_l2 + 1])) if i_l2 > i_l1 else 2.0
+    right_min = float(np.min(arr[i_r1:i_r2 + 1])) if i_r2 > i_r1 else 2.0
+
+    repulse = 0.0
+    side_thresh = 0.41
+    if left_min < side_thresh and d_track > -0.45:
+        repulse -= 0.62 * (side_thresh - left_min) / side_thresh
+    if right_min < side_thresh and d_track < +0.45:
+        repulse += 0.62 * (side_thresh - right_min) / side_thresh
+
+    cone = max(1, int(math.radians(10.0) / angle_inc))
+    front_min = float(np.min(arr[max(0, center - cone):min(n, center + cone + 1)]))
+    if front_min < 0.80:
+        if left_min > right_min and d_track < 0.45:
+            repulse += 0.22 * (0.80 - front_min) / 0.80
+        elif right_min >= left_min and d_track > -0.45:
+            repulse -= 0.22 * (0.80 - front_min) / 0.80
+        speed = min(speed, max(min_speed, front_min * 2.8))
+
+    close_cone = max(1, int(math.radians(25.0) / angle_inc))
+    close_min = float(np.min(arr[max(0, center - close_cone):min(n, center + close_cone + 1)]))
+    if close_min < 0.68:
+        speed = min(speed, max(0.4, (close_min - 0.30) * 3.5))
+
+    return float(np.clip(steer + repulse, -MAX_STEER, MAX_STEER)), speed
+
+
 class OpponentController:
     """Safe, smooth, collision-free controller for the 4 opponent cars."""
 
@@ -398,85 +458,116 @@ class OvertakingEgoController:
         self.hint_idx = None
         self.curr_lat_target = 0.0
         self.prev_steer = 0.0
+        self.lead_smooth = 0.03
+        self.prev_speed_cmd = 4.0
         self.overtaking_state = 'RACELINE'
 
     def act(self, pose, ranges, opp_poses=None, angle_min=-2.35, angle_inc=4.7 / 1080.0, current_speed=None, lead_time=0.05):
         x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
-        v_est = float(current_speed) if current_speed is not None else 4.0
+        v_est = float(current_speed) if current_speed is not None else self.prev_speed_cmd
 
-        # Front-axle pose + lead-time prediction for Stanley controller
-        lead_dist = WHEELBASE + max(0.0, v_est * lead_time)
+        lt_raw = max(0.0, min(0.095, float(lead_time)))
+        if lt_raw > self.lead_smooth:
+            self.lead_smooth = 0.60 * lt_raw + 0.40 * self.lead_smooth
+        else:
+            self.lead_smooth = 0.97 * self.lead_smooth + 0.03 * lt_raw
+        lt = self.lead_smooth
+
+        lead_dist = WHEELBASE + min(0.28, max(0.0, 0.35 * v_est * lt))
         xf = x + lead_dist * math.cos(yaw)
         yf = y + lead_dist * math.sin(yaw)
 
-        s, d, idx, track_th = self.track.project(xf, yf, self.hint_idx)
+        s, d, idx, _ = self.track.project(xf, yf, self.hint_idx)
         self.hint_idx = idx
 
-        has_obs, obs_safe_d, _ = self.track.obstacle_safe_lane(s, lookahead_front=8.5, lookbehind=2.0)
+        has_obs, obs_safe_d, obs_ds = self.track.obstacle_safe_lane(s, lookahead_front=8.5, lookbehind=2.0)
 
-        nearest_opp = None
-        nearest_ds = 999.0
+        opps = []
         if opp_poses:
             for op in opp_poses:
                 os_s, os_d, _, _ = self.track.project(float(op[0]), float(op[1]))
                 ds = self.track.forward_dist(s, os_s)
-                if -1.2 <= ds <= 13.0 and ds < nearest_ds:
-                    nearest_ds = ds
-                    nearest_opp = (os_s, os_d, ds)
+                if -1.0 <= ds <= 13.0:
+                    opps.append((ds, os_s, os_d))
+            opps.sort(key=lambda z: z[0])
+        opps_ahead = [o for o in opps if o[0] > 0.0]
+        opps_side = [o for o in opps if -0.85 <= o[0] <= 0.0]
 
-        near_k = self.track.max_abs_kappa_ahead(s, dist_ahead=11.0)
+        near_k = max(
+            self.track.max_abs_kappa_ahead(s, dist_ahead=7.5),
+            self.track.max_abs_kappa_ahead(self.track.wrap_s(s - 1.5), dist_ahead=3.0),
+        )
         target_speed = self.track.profile_speed(idx)
+        off_speed = self.track.off_line_speed(idx)
         desired_d = self.track.race_lat(idx)
         self.overtaking_state = 'RACELINE'
 
         if has_obs:
             desired_d = obs_safe_d
-            target_speed = min(target_speed, 4.7)
+            target_speed = min(target_speed, 8.2)
             self.overtaking_state = 'OBSTACLE'
-            if nearest_opp is not None and 0.0 < nearest_opp[2] < 6.5:
-                follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, nearest_opp[2] - 1.7)) + 2.0 * 2.0)
-                target_speed = min(target_speed, follow_v)
-        elif nearest_opp is not None:
-            os_s, os_d, ds = nearest_opp
+            for ds_i, _, os_d_i in opps_ahead:
+                if ds_i <= 9.5 and (abs(obs_safe_d - os_d_i) < 0.78 or abs(d - os_d_i) < 0.70):
+                    target_speed = min(target_speed, _ego_follow_speed(ds_i))
+        elif opps_ahead:
+            ds, os_s, os_d = opps_ahead[0]
             opp_near_obs, opp_obs_safe_d, _ = self.track.obstacle_safe_lane(
-                os_s, lookahead_front=9.5, lookbehind=2.8
+                os_s, lookahead_front=8.5, lookbehind=2.2
             )
             if opp_near_obs:
                 desired_d = opp_obs_safe_d
+                target_speed = min(target_speed, off_speed)
                 self.overtaking_state = 'FOLLOW'
-                if 0.0 < ds < 7.5:
-                    follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.7)) + 2.0 * 2.0)
-                    target_speed = min(target_speed, follow_v)
-            elif near_k > 0.16 and ds > 0.6:
+                if ds < 10.5:
+                    target_speed = min(target_speed, _ego_follow_speed(ds))
+            elif near_k > 0.21 and ds > 0.4 and abs(d - os_d) < 0.56:
                 desired_d = float(np.clip(os_d, -0.35, 0.35))
+                target_speed = min(target_speed, off_speed)
                 self.overtaking_state = 'FOLLOW'
-                if ds < 7.5:
-                    follow_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.6)) + 2.2 * 2.2)
-                    target_speed = min(target_speed, follow_v)
+                if ds < 9.5:
+                    target_speed = min(target_speed, _ego_follow_speed(ds))
             else:
                 left_room = TRACK_HALF_WIDTH - os_d
                 right_room = TRACK_HALF_WIDTH + os_d
-                desired_d = +0.44 if left_room >= right_room else -0.44
+                desired_d = +0.40 if left_room >= right_room else -0.40
+                if ds < 1.2 and abs(d - os_d) >= 0.45:
+                    desired_d = +0.40 if d > os_d else -0.40
+                for _, _, os_d_side in opps_side:
+                    if abs(desired_d - os_d_side) < 0.52:
+                        desired_d = +0.40 if d >= os_d_side else -0.40
                 self.overtaking_state = 'OVERTAKE_L' if desired_d > 0 else 'OVERTAKE_R'
 
-                pass_cap = math.sqrt(5.5 * 5.5 + 2.0 * 4.2 * max(0.0, ds - 3.5))
-                target_speed = min(target_speed, pass_cap)
+                target_speed = min(target_speed, off_speed, 8.2)
+                if len(opps_ahead) >= 2 and opps_ahead[1][0] < 9.0 and abs(opps_ahead[1][2] - os_d) > 0.3:
+                    target_speed = min(target_speed, 7.0)
+                if abs(desired_d - d) > 0.14 or abs(desired_d - self.curr_lat_target) > 0.04:
+                    target_speed = min(target_speed, 7.2)
 
-                lat_sep = abs(d - os_d)
-                if 0.0 < ds < 4.5 and lat_sep < 0.60:
-                    yield_v = math.sqrt(max(0.0, 2.0 * 4.2 * max(0.0, ds - 1.5)) + 2.0 * 2.0)
-                    target_speed = min(target_speed, yield_v)
+                for ds_i, _, os_d_i in opps_ahead:
+                    if ds_i < 9.5 and (abs(d - os_d_i) < 0.65 or (ds_i < 4.5 and abs(desired_d - os_d_i) < 0.65)):
+                        target_speed = min(target_speed, _ego_follow_speed(ds_i))
 
-        lat_step = 0.022 if self.overtaking_state in ('OVERTAKE_L', 'OVERTAKE_R', 'OBSTACLE') else 0.018
+        if lt > 0.045:
+            scale = max(0.75, 1.0 - 4.8 * (lt - 0.045))
+            cap = max(3.5, 11.4 - 55.0 * (lt - 0.045))
+            target_speed = min(cap, target_speed * scale)
+
+        if self.overtaking_state == 'OBSTACLE' and obs_ds < 4.5:
+            lat_step = min(0.018, max(0.006, 0.25 * max(v_est, 1.0) * 0.01))
+        elif self.overtaking_state in ('OVERTAKE_L', 'OVERTAKE_R'):
+            lat_step = min(0.011, max(0.005, 0.16 * max(v_est, 1.0) * 0.01))
+        else:
+            lat_step = 0.015
         self.curr_lat_target += float(np.clip(desired_d - self.curr_lat_target, -lat_step, lat_step))
-        self.curr_lat_target = float(np.clip(self.curr_lat_target, -0.48, 0.48))
+        self.curr_lat_target = float(np.clip(self.curr_lat_target, -0.45, 0.45))
 
-        # Stanley front-axle steering evaluated slightly ahead for smooth corner turn-in
-        la_s = self.track.wrap_s(s + float(np.clip(0.35 + 0.06 * target_speed, 0.45, 1.15)))
+        la_s = self.track.wrap_s(s + float(np.clip(0.30 + (0.055 + 0.35 * lt) * target_speed, 0.40, 1.30)))
         la_idx = int(np.searchsorted(self.track.s, la_s)) % self.track.n
         path_th = float(self.track.race_theta[la_idx]) if self.overtaking_state == 'RACELINE' else float(self.track.theta[la_idx])
         path_k = float(self.track.race_kappa[la_idx]) if self.overtaking_state == 'RACELINE' else float(self.track.kappa[la_idx])
 
+        k_e_base = 1.65 if abs(d) > 0.48 else (1.20 if abs(d) > 0.35 else 1.05)
+        k_e_eff = k_e_base / (1.0 + 2.5 * lt)
         stanley_cmd = _stanley_steer(
             yaw=yaw,
             path_theta=path_th,
@@ -484,18 +575,24 @@ class OvertakingEgoController:
             lat_target=self.curr_lat_target,
             path_kappa=path_k,
             speed=max(v_est, 1.0),
-            k_e=1.15,
+            k_e=k_e_eff,
             k_soft=3.2,
         )
-        # Light speed-adaptive pure-pursuit stabilizer damps high-speed straightaway weave under ROS lag
-        pp_la = float(np.clip(1.0 + 0.24 * target_speed, 1.35, 3.20))
+        local_k = max(abs(path_k), self.track.max_abs_kappa_ahead(s, dist_ahead=3.0))
+        pp_la = float(np.clip(
+            (0.60 + (0.19 + 0.30 * lt) * max(v_est, 0.5 * target_speed)) / (1.0 + 1.5 * local_k),
+            0.72,
+            2.80,
+        ))
         tx, ty, _ = self.track.frenet_to_world(self.track.wrap_s(s + pp_la), self.curr_lat_target)
         pp_cmd = _pure_pursuit_steer(xf, yf, yaw, tx, ty, pp_la)
-        raw_steer = 0.55 * stanley_cmd + 0.45 * pp_cmd
-        steer = 0.68 * raw_steer + 0.32 * self.prev_steer
+        w_st = 0.44 if (v_est > 6.5 or lt > 0.04) else 0.52
+        raw_steer = w_st * stanley_cmd + (1.0 - w_st) * pp_cmd
+        steer = 0.72 * raw_steer + 0.28 * self.prev_steer
 
-        steer, target_speed = _lidar_safety_shield(
-            ranges, angle_min, angle_inc, steer, target_speed, min_speed=1.5
+        steer, target_speed = _ego_safety_shield(
+            ranges, angle_min, angle_inc, steer, target_speed, d, min_speed=1.8
         )
         self.prev_steer = steer
+        self.prev_speed_cmd = 0.35 * target_speed + 0.65 * self.prev_speed_cmd
         return steer, target_speed

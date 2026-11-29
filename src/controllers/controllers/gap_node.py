@@ -345,12 +345,12 @@ class ReactiveFollowGap(Node):
             angle_min=self.scan_angle_min,
             angle_inc=self.scan_angle_inc,
             current_speed=self.odom_speed,
-            lead_time=min(0.08, self.lag_est),
+            lead_time=min(0.09, self.lag_est),
         )
 
-        # Gentle latency-adaptive speed cap if WSL/RViz spikes above 70 ms
-        if self.lag_est > 0.07:
-            lag_scale = max(0.60, 1.0 - 3.5 * (self.lag_est - 0.07))
+        # Fallback latency-adaptive cap only if WSL/RViz stalls above 85 ms
+        if self.lag_est > 0.085:
+            lag_scale = max(0.60, 1.0 - 3.5 * (self.lag_est - 0.085))
             speed_cmd = max(2.2, speed_cmd * lag_scale)
 
         # Track live overtakes of opponent cars
@@ -535,7 +535,6 @@ class ReactiveFollowGap(Node):
 
             avg_lap_spd = self.total_lap_distance / max(1.0, lap_seconds)
             avg_kmh = avg_lap_spd * 3.6
-            rl_upd = self.online_rl.update_after_lap()
 
             star_txt = " ⭐ NEW FASTEST LAP!" if is_fastest else ""
             sys.stdout.write(
@@ -545,7 +544,6 @@ class ReactiveFollowGap(Node):
                 f"   ⚡ Average Spd: {avg_lap_spd:5.2f} m/s ({avg_kmh:4.1f} km/h)\n"
                 f"   📏 Distance   : {self.total_lap_distance:5.1f} m\n"
                 f"   🏆 Best Lap   : {self.best_lap_time:6.2f} s (Lap {self.best_lap_num})\n"
-                f"   🧠 Online RL  : {rl_upd['action']} | speed gain {rl_upd['prev_gain']:.3f} -> {rl_upd['new_gain']:.3f} (min_clear={rl_upd['min_clear']:.2f}m)\n"
                 + "=" * 60 + "\n\n"
             )
             sys.stdout.flush()
