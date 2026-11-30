@@ -382,12 +382,5 @@ Use this section to prepare for the individual oral defense with the course inst
 
 ---
 
-## 🎥 Video Recording Guidelines
-To record the competition demonstration video:
-1. Run `./runsim` (or `.\runsim.ps1` from Windows PowerShell).
-2. Place **RViz2** on the left side of the screen and the **terminal console** on the right side.
-3. Verify that in RViz2:
-   - The full **Circuit Zandvoort** map (`/map`), robot model, and LiDAR scan (`/scan`) are visible.
-   - The **Top-Right Scoreboard** (`LapCounterHUD` on `/lap_marker`) is clearly visible in bold black text showing `lap 1- XX.Xsec |no colition`, `lap 2- XX.Xsec |no colition`, etc., along with the yellow live tag above the racecar.
-4. Verify that in the terminal, the 10 Hz live telemetry bar and lap completion banners are updating in real time.
-5. Record all 10 consecutive collision-free laps from start to finish using **Windows Game Bar** (`Win + Alt + R`) or **OBS Studio**.
+## 🎥 Video Recording 
+https://youtu.be/1Og_Bpr5UA4
