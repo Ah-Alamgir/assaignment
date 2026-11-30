@@ -19,6 +19,10 @@ from geometry_msgs.msg import (
 from ackermann_msgs.msg import AckermannDriveStamped
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_ros import TransformBroadcaster
+import sys
+for _p in ['/home/hanif/project/f1tenth_gym/gym', '/home/hanif/Assaignment/f1tenth_gym/gym']:
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import gym
 import numpy as np

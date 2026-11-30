@@ -46,6 +46,8 @@ else
     exit 1
 fi
 
+export ROS_LOG_DIR="$WORKSPACE_DIR/.ros_log"
+
 # Check and build workspace if needed
 if [ ! -f "$WORKSPACE_DIR/install/setup.bash" ]; then
     echo -e "\033[1;33m[*] Building workspace with colcon...\033[0m"

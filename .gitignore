@@ -62,3 +62,5 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .colcon/
+.ros_log/
+.git-credentials

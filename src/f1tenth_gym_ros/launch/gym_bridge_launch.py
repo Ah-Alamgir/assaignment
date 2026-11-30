@@ -18,11 +18,16 @@ def generate_launch_description():
     num_agent = int(params['num_agent'])
     opp_base_ns = params.get('opp_namespace', 'opp_racecar')
 
+    map_path = params['map_path']
+    if not os.path.exists(map_path + '.yaml'):
+        map_path = os.path.join(pkg_share, 'maps', 'Zandvoort_obs_map')
+        params['map_path'] = map_path
+
     bridge_node = Node(
         package='f1tenth_gym_ros',
         executable='gym_bridge',
         name='bridge',
-        parameters=[config],
+        parameters=[params],
     )
     rviz_node = Node(
         package='rviz2',

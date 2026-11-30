@@ -20,12 +20,6 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from visualization_msgs.msg import Marker
 from std_msgs.msg import String
 
-from controllers.rl_policy import (
-    RLRacingPolicy,
-    TrackGuide,
-    OnlineLapRL,
-    default_model_path,
-)
 from controllers.racing_controller import TrackMap, OvertakingEgoController
 
 
@@ -127,9 +121,6 @@ class ReactiveFollowGap(Node):
         self.scan_angle_inc = 4.7 / 1080.0
         self.scan_stamp = None
         self.control_timer = self.create_timer(0.01, self.control_loop)
-
-        self.track_guide = TrackGuide()
-        self.online_rl = OnlineLapRL(init_gain=1.15, min_gain=1.05, max_gain=1.25, step_up=0.015)
 
         # ----------------- Zandvoort Start/Finish Line Detection -----------------
         # Start/finish line at (0.0, 0.0) with forward track heading = 1.195 rad (~68.5 deg)
