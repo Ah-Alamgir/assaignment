@@ -203,7 +203,15 @@ assaignment/
 │   ├── controllers/
 │   │   ├── controllers/
 │   │   │   ├── __init__.py
-│   │   │   └── gap_node.py              # Main Follow-the-Gap Controller + Lap Counter/Timer/HUD
+│   │   │   ├── ftg_core.py              # ROS-independent Follow-the-Gap algorithm (disparity ext, safety bubble, speed cap)
+│   │   │   ├── gap_node.py              # Main Follow-the-Gap ROS 2 Node + Lap Counter/Timer/HUD
+│   │   │   ├── racing_controller.py     # Min-curvature obstacle-aware racing line + OpponentController
+│   │   │   ├── opponent_node.py         # Multi-opponent ROS 2 node (drives opp_racecar_1..4 at 100 Hz)
+│   │   │   ├── ttc_node.py              # Automatic Emergency Braking (TTC) safety node (lab template)
+│   │   │   ├── pid_node.py              # PID wall-following controller node (lab template)
+│   │   │   ├── purepursuit_node.py      # Pure Pursuit waypoint tracking node (lab template)
+│   │   │   ├── rrt_node.py              # RRT/RRT* local path planning node (lab template)
+│   │   │   └── mpc_node.py              # Kinematic MPC trajectory tracker using cvxpy (lab template)
 │   │   ├── package.xml
 │   │   ├── setup.py
 │   │   └── setup.cfg
