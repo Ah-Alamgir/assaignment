@@ -18,6 +18,7 @@ from controllers.racing_controller import TrackMap, OpponentController
 
 
 def _quat_to_yaw(q):
+    """Convert a geometry_msgs/Quaternion into a 2D yaw angle (radians)."""
     return math.atan2(
         2.0 * (q.w * q.z + q.x * q.y),
         1.0 - 2.0 * (q.y * q.y + q.z * q.z),
@@ -25,7 +26,10 @@ def _quat_to_yaw(q):
 
 
 class MultiOpponentNode(Node):
+    """ROS 2 node that drives multiple opponent vehicles on Circuit Zandvoort."""
+
     def __init__(self, num_opps=4):
+        """Initialize TrackMap, OpponentControllers, and ROS 2 topics for all opponents."""
         super().__init__('opponent_node')
         self.num_opps = num_opps
         self.track = TrackMap()
@@ -88,18 +92,22 @@ class MultiOpponentNode(Node):
         self.get_logger().info(f'MultiOpponentNode ready: driving {num_opps} opponent cars.')
 
     def _ego_odom_cb(self, msg):
+        """Store the ego vehicle's latest (x, y, yaw) pose."""
         p = msg.pose.pose.position
         self.ego_pose = (float(p.x), float(p.y), _quat_to_yaw(msg.pose.pose.orientation))
 
     def _opp_odom_cb(self, msg, k):
+        """Store the k-th opponent vehicle's latest (x, y, yaw) pose."""
         p = msg.pose.pose.position
         self.opp_poses[k] = (float(p.x), float(p.y), _quat_to_yaw(msg.pose.pose.orientation))
 
     def _opp_scan_cb(self, msg, k):
+        """Store the k-th opponent vehicle's latest LiDAR scan and angle metadata."""
         self.opp_scans[k] = msg.ranges
         self.opp_scan_meta[k] = (float(msg.angle_min), float(msg.angle_increment))
 
     def _control_step(self):
+        """Compute and publish steering/speed commands for each opponent at 100 Hz."""
         """100 Hz control loop: compute and publish drive commands for each opponent."""
         stamp = self.get_clock().now().to_msg()
         for k in range(self.num_opps):
@@ -134,6 +142,7 @@ class MultiOpponentNode(Node):
 
 
 def main(args=None):
+    """Initialize ROS 2 and spin the MultiOpponentNode."""
     rclpy.init(args=args)
     node = MultiOpponentNode(num_opps=4)
     try:

@@ -1,6 +1,9 @@
 """
-This file contains the class definition for tree nodes and RRT
-Before you start, please read: https://arxiv.org/pdf/1105.1186.pdf
+rrt_node.py - Rapidly-exploring Random Tree (RRT / RRT*) Local Path Planner.
+
+Maintains a local occupancy grid from LiDAR scans (/scan) and plans
+collision-free paths from the vehicle's current pose (ego_racecar/odom)
+toward a lookahead goal using RRT/RRT*. (Lab template)
 """
 import numpy as np
 from numpy import linalg as LA
@@ -22,7 +25,10 @@ from nav_msgs.msg import OccupancyGrid
 # class def for tree nodes
 # It's up to you if you want to use this
 class Node(object):
+    """Tree node for RRT/RRT* storing position, parent pointer, and path cost."""
+
     def __init__(self):
+        """Initialize an empty RRT tree node."""
         self.x = None
         self.y = None
         self.parent = None
@@ -31,7 +37,10 @@ class Node(object):
 
 # class def for RRT
 class RRT(Node):
+    """ROS 2 node implementing RRT/RRT* local path planning."""
+
     def __init__(self):
+        """Initialize RRT subscribers, publishers, and occupancy grid."""
         # topics, not saved as attributes
         # TODO: grab topics from param file, you'll need to change the yaml file
         pose_topic = "ego_racecar/odom"
@@ -206,6 +215,7 @@ class RRT(Node):
         return neighborhood
 
 def main(args=None):
+    """Initialize ROS 2 and spin the RRT node."""
     rclpy.init(args=args)
     print("RRT Initialized")
     rrt_node = RRT()

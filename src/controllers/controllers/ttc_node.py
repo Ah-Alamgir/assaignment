@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""
+ttc_node.py - Automatic Emergency Braking (AEB) / Time-To-Collision (TTC) Node.
+
+Subscribes to LiDAR scans (/scan) and vehicle odometry (/ego_racecar/odom),
+computes Time-To-Collision with obstacles ahead, and publishes emergency
+braking commands to /drive when a collision is imminent. (Lab template)
+"""
 import rclpy
 from rclpy.node import Node
 
@@ -29,16 +36,19 @@ class SafetyNode(Node):
         # TODO: create ROS subscribers and publishers.
 
     def odom_callback(self, odom_msg):
+        """Update the vehicle's current forward speed from odometry."""
         # TODO: update current speed
         self.speed = 0.
 
     def scan_callback(self, scan_msg):
+        """Compute Time-To-Collision (TTC) from LiDAR ranges and brake if needed."""
         # TODO: calculate TTC
         
         # TODO: publish command to brake
         pass
 
 def main(args=None):
+    """Initialize ROS 2 and spin the SafetyNode."""
     rclpy.init(args=args)
     safety_node = SafetyNode()
     rclpy.spin(safety_node)

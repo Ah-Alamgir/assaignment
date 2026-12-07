@@ -21,7 +21,10 @@ import numpy as np
 
 
 class FollowTheGap:
+    """Reactive LiDAR-only Follow-the-Gap controller."""
+
     def __init__(self, **overrides):
+        """Initialize Follow-the-Gap parameters, smoothing kernel, and state."""
         # ---- Gap finding ----
         self.fov_deg = 180.0           # Active forward field of view (deg)
         self.max_lidar_dist = 15.0     # Horizon clip used for gap finding (m)
@@ -57,6 +60,7 @@ class FollowTheGap:
 
     # ------------------------------------------------------------------
     def preprocess_lidar(self, ranges):
+        """Clean NaNs/infs, smooth with a 5-tap moving average, and clip ranges."""
         """Clean invalid LiDAR readings, smooth noise, and clip to two horizons."""
         raw = np.asarray(ranges, dtype=np.float32)
         # Replace NaN/inf with safe finite values (0 m for NaN, 30 m for +inf)
@@ -93,6 +97,7 @@ class FollowTheGap:
         return ext
 
     def apply_safety_bubble(self, r, min_i, max_i, angle_inc):
+        """Zero out LiDAR beams around the closest obstacle within bubble_trigger."""
         """Zero out beams around the closest obstacle to force steering away from it."""
         out = np.copy(r)
         closest = min_i + int(np.argmin(out[min_i:max_i]))
@@ -103,6 +108,7 @@ class FollowTheGap:
         return out
 
     def find_max_gap(self, r, min_i, max_i):
+        """Find the widest contiguous sequence of free beams above min_gap_dist."""
         """Find the widest contiguous sequence of beams farther than min_gap_dist."""
         free = r[min_i:max_i] > self.min_gap_dist
         if not np.any(free):
@@ -115,6 +121,7 @@ class FollowTheGap:
         return min_i + int(starts[k]), min_i + int(ends[k])
 
     def find_best_point(self, s, e, r):
+        """Select the target beam index by blending deepest plateau and gap center."""
         """Pick the target beam by blending the deepest plateau and the gap center."""
         gap = r[s:e]
         deep = np.flatnonzero(gap >= self.plateau_ratio * float(np.max(gap)))
@@ -124,6 +131,7 @@ class FollowTheGap:
         return int(round(w * deepest + (1.0 - w) * centre))
 
     def calculate_speed(self, steering, front_dist):
+        """Compute target speed from cornering lateral acceleration and braking distance."""
         """Compute safe speed from cornering curvature and forward braking distance."""
         # Corner speed from steering curvature: v = sqrt(a_lat / kappa)
         kappa = abs(math.tan(steering)) / self.wheelbase

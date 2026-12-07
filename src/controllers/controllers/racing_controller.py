@@ -20,6 +20,7 @@ CAR_HALF_WIDTH = 0.16
 
 
 def _find_repo_file(rel_path):
+    """Locate a repository data file (e.g., centerline CSV or obstacles JSON) across candidate paths."""
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(here, '..', '..', '..', rel_path),
@@ -35,6 +36,7 @@ def _find_repo_file(rel_path):
 
 
 def _wrap_angle(a):
+    """Wrap an angle in radians into the [-pi, pi) range."""
     return (a + math.pi) % (2.0 * math.pi) - math.pi
 
 
@@ -42,6 +44,7 @@ class TrackMap:
     """Centerline + Minimum-Curvature Obstacle-Aware Racing Line + Friction-Circle Speed Profile."""
 
     def __init__(self, centerline_path=None, obstacles_path=None):
+        """Load track centerline and obstacles, then compute the racing line and speed profiles."""
         if centerline_path is None:
             centerline_path = _find_repo_file(os.path.join('src', 'waypoints', 'Zandvoort_centerline.csv'))
         if obstacles_path is None:
@@ -103,6 +106,7 @@ class TrackMap:
         )
 
     def _compute_min_curvature_line(self, max_lat=0.30, stride=6):
+        """Optimize lateral offsets along the centerline to minimize curvature while avoiding obstacles."""
         n = self.n
         ctrl_idx = np.arange(0, n, stride)
         m = len(ctrl_idx)
@@ -165,6 +169,7 @@ class TrackMap:
         return race_d, race_xy, race_theta, race_kappa
 
     def _build_speed_profile(self, kappa_arr, xy_arr, v_max=11.0, a_lat_max=2.95, a_brake=4.1, a_accel=8.0, obs_speed=4.7):
+        """Generate a forward-backward friction-circle velocity profile respecting curvature and obstacles."""
         n = self.n
         ds_arr = np.empty(n, dtype=np.float64)
         for i in range(n):
@@ -206,24 +211,30 @@ class TrackMap:
         return v
 
     def profile_speed(self, idx):
+        """Return the racing-line target speed at track index idx."""
         return float(self.v_profile[idx % self.n])
 
     def off_line_speed(self, idx):
+        """Return the off-line (overtaking) target speed at track index idx."""
         return float(self.off_line_v_profile[idx % self.n])
 
     def race_lat(self, idx):
+        """Return the racing-line lateral offset at track index idx."""
         return float(self.race_d[idx % self.n])
 
     def wrap_s(self, s_val):
+        """Wrap arc-length coordinate s_val into [0, track_length)."""
         return s_val % self.length
 
     def forward_dist(self, s_from, s_to):
+        """Compute forward arc-length distance from s_from to s_to along the closed track."""
         d = (s_to - s_from) % self.length
         if d > 0.5 * self.length:
             d -= self.length
         return d
 
     def project(self, x, y, hint_idx=None):
+        """Project world coordinates (x, y) onto the track centerline, returning (idx, s, d)."""
         if hint_idx is not None:
             window = (np.arange(hint_idx - 25, hint_idx + 26) % self.n)
             dx = self.xy[window, 0] - x
@@ -251,6 +262,7 @@ class TrackMap:
         return s_val, lat, idx, float(self.theta[idx])
 
     def frenet_to_world(self, s_target, d_lat):
+        """Convert Frenet coordinates (s_target, d_lat) back to world (x, y, path_theta, kappa)."""
         s_w = self.wrap_s(s_target)
         idx = int(np.searchsorted(self.s, s_w)) - 1
         idx = max(0, min(self.n - 1, idx))
@@ -265,12 +277,14 @@ class TrackMap:
         return cx + d_lat * nx, cy + d_lat * ny, th
 
     def max_abs_kappa_ahead(self, s_curr, dist_ahead=10.0):
+        """Return the maximum absolute track curvature within dist_ahead meters of s_curr."""
         i0 = int(np.searchsorted(self.s, self.wrap_s(s_curr))) % self.n
         steps = max(2, int(dist_ahead / (self.length / self.n)))
         idxs = (np.arange(i0, i0 + steps) % self.n)
         return float(np.max(np.abs(self.kappa[idxs])))
 
     def obstacle_safe_lane(self, s_curr, lookahead_front=8.5, lookbehind=2.2):
+        """Determine a safe lateral offset to avoid nearby static obstacles."""
         best_obs = None
         best_abs_ds = 1e9
         for obs in self.obstacles:
@@ -287,6 +301,7 @@ class TrackMap:
 
 
 def _pure_pursuit_steer(x, y, yaw, tx, ty, lookahead):
+    """Compute Pure Pursuit steering angle toward target (tx, ty) at lookahead distance."""
     dx = tx - x
     dy = ty - y
     cos_y = math.cos(-yaw)
@@ -300,6 +315,7 @@ def _pure_pursuit_steer(x, y, yaw, tx, ty, lookahead):
 
 
 def _stanley_steer(yaw, path_theta, lat_actual, lat_target, path_kappa, speed, k_e=1.15, k_soft=3.2):
+    """Compute Stanley front-axle steering angle with curvature feedforward."""
     """
     Adaptive Stanley front-axle steering law with curvature feedforward & phase-lag damping:
       delta = 0.72 * psi_err + atan2(k_e * e_ct, v + k_soft) + 0.55 * atan(L * kappa)
@@ -312,6 +328,7 @@ def _stanley_steer(yaw, path_theta, lat_actual, lat_target, path_kappa, speed, k
 
 
 def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1.5):
+    """Adjust steering and cap speed using LiDAR ranges to prevent imminent collisions."""
     if ranges is None or len(ranges) == 0:
         return steer, speed
     arr = np.asarray(ranges, dtype=np.float32)
@@ -351,6 +368,7 @@ def _lidar_safety_shield(ranges, angle_min, angle_inc, steer, speed, min_speed=1
 
 
 def _ego_follow_speed(ds_gap):
+    """Compute a safe following speed based on the longitudinal gap ds_gap to a lead car."""
     if ds_gap <= 1.40:
         return 0.4
     if ds_gap < 2.25:
@@ -359,6 +377,7 @@ def _ego_follow_speed(ds_gap):
 
 
 def _ego_safety_shield(ranges, angle_min, angle_inc, steer, speed, d_track, min_speed=1.8):
+    """Ego-specific LiDAR safety shield that avoids walls and obstacles."""
     if ranges is None or len(ranges) == 0 or angle_inc <= 0.0:
         return steer, speed
     arr = np.nan_to_num(np.asarray(ranges, dtype=np.float32), nan=10.0, posinf=30.0, neginf=0.0)
@@ -401,6 +420,7 @@ class OpponentController:
     """Safe, smooth, collision-free controller for the 4 opponent cars."""
 
     def __init__(self, track_map, car_id=1, base_speed=3.5, preferred_lane=-0.26):
+        """Initialize an opponent controller with a preferred cruising lane and base speed."""
         self.track = track_map
         self.car_id = car_id
         self.base_speed = base_speed
@@ -410,6 +430,7 @@ class OpponentController:
         self.prev_steer = 0.0
 
     def act(self, pose, ranges, other_poses=None, angle_min=-2.35, angle_inc=4.7 / 1080.0):
+        """Compute (steering_angle, speed) for an opponent car avoiding obstacles and other cars."""
         x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
         s, d, idx, _ = self.track.project(x, y, self.hint_idx)
         self.hint_idx = idx
@@ -454,6 +475,7 @@ class OvertakingEgoController:
     """
 
     def __init__(self, track_map):
+        """Initialize the overtaking ego controller with TrackMap and lane-change state."""
         self.track = track_map
         self.hint_idx = None
         self.curr_lat_target = 0.0
@@ -463,6 +485,7 @@ class OvertakingEgoController:
         self.overtaking_state = 'RACELINE'
 
     def act(self, pose, ranges, opp_poses=None, angle_min=-2.35, angle_inc=4.7 / 1080.0, current_speed=None, lead_time=0.05):
+        """Compute (steering_angle, speed) for the ego car with racing-line tracking and overtaking."""
         x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
         v_est = float(current_speed) if current_speed is not None else self.prev_speed_cmd
 

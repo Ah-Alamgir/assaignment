@@ -33,6 +33,7 @@ class ReactiveFollowGap(Node):
     """
 
     def __init__(self):
+        """Initialize ROS 2 subscribers, publishers, FollowTheGap, and lap state."""
         super().__init__('reactive_gap_node')
 
         self.lidarscan_topic = '/scan'
@@ -205,6 +206,7 @@ class ReactiveFollowGap(Node):
     # RViz Top-Left Free-Space Scoreboard & Telemetry Displays
     # =========================================================================
     def _make_lap_marker(self, stamp, marker_id, x, y, text):
+        """Create an RViz TEXT_VIEW_FACING Marker for the lap HUD."""
         """Creates a single-line black TEXT_VIEW_FACING marker at (x, y)."""
         m = Marker()
         m.header.frame_id = 'map'
@@ -226,6 +228,7 @@ class ReactiveFollowGap(Node):
         return m
 
     def publish_rviz_hud(self, car_x, car_y, force_all=False):
+        """Publish lap counter and timer HUD markers to RViz (/lap_marker)."""
         """
         Renders each lap as an independent single-line black marker in the
         upper-left free space of the Zandvoort map (away from the track),
@@ -270,6 +273,7 @@ class ReactiveFollowGap(Node):
             self.marker_pub.publish(self._make_lap_marker(stamp, 100 + curr_lap_num, line_x, hud_y, text))
 
     def publish_telemetry(self):
+        """Periodically print live lap/speed telemetry to terminal and publish /lap_info."""
         self._hud_tick += 1
         if not self.first_odom and (self._hud_tick % 2 == 0):
             # Re-publish completed laps at 1 Hz in case RViz started late; active lap at 5 Hz
@@ -301,6 +305,7 @@ class ReactiveFollowGap(Node):
         self.info_pub.publish(msg)
 
     def print_final_summary(self):
+        """Print a summary of all completed lap times and the best lap."""
         avg_time = float(np.mean(self.lap_times)) if self.lap_times else 0.0
         total_time = sum(self.lap_times)
 
@@ -321,6 +326,7 @@ class ReactiveFollowGap(Node):
 
 
 def main(args=None):
+    """Initialize ROS 2 and spin the ReactiveFollowGap node."""
     rclpy.init(args=args)
     node = ReactiveFollowGap()
     try:

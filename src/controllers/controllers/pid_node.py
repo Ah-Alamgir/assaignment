@@ -1,3 +1,10 @@
+"""
+pid_node.py - PID Wall-Following Controller Node.
+
+Subscribes to LiDAR scans (/scan), computes the lateral distance error
+relative to the left wall, and uses a PID controller to publish steering
+and speed commands to /drive. (Lab template)
+"""
 import rclpy
 from rclpy.node import Node
 
@@ -92,6 +99,7 @@ class WallFollow(Node):
 
 
 def main(args=None):
+    """Initialize ROS 2 and spin the WallFollow node."""
     rclpy.init(args=args)
     print("WallFollow Initialized")
     wall_follow_node = WallFollow()

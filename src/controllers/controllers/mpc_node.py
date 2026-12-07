@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""
+mpc_node.py - Kinematic Model Predictive Control (MPC) Node.
+
+Tracks a reference trajectory of waypoints by solving a finite-horizon
+convex quadratic program (via cvxpy) at each control step to compute
+optimal steering speed and acceleration commands. (Lab template)
+"""
 import math
 from dataclasses import dataclass, field
 
@@ -68,6 +75,7 @@ class MPC(Node):
     This is just a template, you are free to implement your own node!
     """
     def __init__(self):
+        """Initialize MPC configuration, state variables, and the cvxpy optimization problem."""
         super().__init__('mpc_node')
         # TODO: create ROS subscribers and publishers
         #       use the MPC as a tracker (similar to pure pursuit)
@@ -84,6 +92,7 @@ class MPC(Node):
         self.mpc_prob_init()
 
     def pose_callback(self, pose_msg):
+        """Extract vehicle pose, build reference trajectory, and solve MPC for drive commands."""
         pass
         # TODO: extract pose from ROS msg
         vehicle_state = None
@@ -110,6 +119,7 @@ class MPC(Node):
         speed_output = vehicle_state.v + self.oa[0] * self.config.DTK
 
     def mpc_prob_init(self):
+        """Formulate the parameterized cvxpy MPC optimization problem (cost and constraints)."""
         """
         Create MPC quadratic optimization problem using cvxpy, solver: OSQP
         Will be solved every iteration for control.
@@ -279,6 +289,7 @@ class MPC(Node):
         return ref_traj
 
     def predict_motion(self, x0, oa, od, xref):
+        """Roll out the kinematic bicycle model over the horizon using previous controls."""
         path_predict = xref * 0.0
         for i, _ in enumerate(x0):
             path_predict[i, 0] = x0[i]
@@ -351,6 +362,7 @@ class MPC(Node):
         return A, B, C
 
     def mpc_prob_solve(self, ref_traj, path_predict, x0):
+        """Solve the cvxpy MPC problem for the given reference trajectory and initial state."""
         self.x0k.value = x0
 
         A_block = []
@@ -396,6 +408,7 @@ class MPC(Node):
         return oa, odelta, ox, oy, oyaw, ov
 
     def linear_mpc_control(self, ref_path, x0, oa, od):
+        """Iteratively linearize and solve the kinematic MPC problem."""
         """
         MPC contorl with updating operational point iteraitvely
         :param ref_path: reference trajectory in T steps
@@ -420,6 +433,7 @@ class MPC(Node):
         return mpc_a, mpc_delta, mpc_x, mpc_y, mpc_yaw, mpc_v, path_predict
 
 def main(args=None):
+    """Initialize ROS 2 and spin the MPC node."""
     rclpy.init(args=args)
     print("MPC Initialized")
     mpc_node = MPC()
