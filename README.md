@@ -251,6 +251,25 @@ assaignment/
 | `/lap_marker` | `visualization_msgs/msg/Marker` | Publisher | Top-right RViz scoreboard and car-following 3D text HUD |
 | `/lap_info` | `std_msgs/msg/String` | Publisher | Formatted 10 Hz live telemetry string |
 
+#### Latest 10-Lap Benchmark Results (`benchmark_lap.py`)
+- **Result:** 10 clean laps (377 m/lap)
+- **Best Lap:** `45.77 s` (Lap 3)
+- **Average Lap:** `45.93 s`
+- **Total Time:** `459.35 s`
+
+| Lap | Time (s) | Distance (m) |
+| :---: | :---: | :---: |
+| 1 | 46.65 | 377 |
+| 2 | 45.86 | 377 |
+| 3 | **45.77** | 377 |
+| 4 | 45.82 | 377 |
+| 5 | 45.89 | 377 |
+| 6 | 45.79 | 377 |
+| 7 | 45.92 | 377 |
+| 8 | 45.87 | 377 |
+| 9 | 45.79 | 377 |
+| 10 | 45.99 | 377 |
+
 ---
 
 ## 🚀 Step-by-Step Installation & Execution Guide
