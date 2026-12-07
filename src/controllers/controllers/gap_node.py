@@ -126,6 +126,7 @@ class ReactiveFollowGap(Node):
         q = data.pose.pose.orientation
         self.odom_x = x
         self.odom_y = y
+        # Convert quaternion orientation to 2D yaw angle (radians)
         self.odom_yaw = math.atan2(
             2.0 * (q.w * q.z + q.x * q.y),
             1.0 - 2.0 * (q.y * q.y + q.z * q.z),
@@ -133,6 +134,7 @@ class ReactiveFollowGap(Node):
         self.odom_speed = float(data.twist.twist.linear.x)
         curr_time = self.get_clock().now()
 
+        # On the very first odometry message, just record the starting position
         if self.first_odom:
             self.prev_x = x
             self.prev_y = y
@@ -144,6 +146,7 @@ class ReactiveFollowGap(Node):
         dy = y - self.prev_y
         dist_step = math.hypot(dx, dy)
 
+        # Start the lap timer as soon as the car begins moving
         if not self.race_started:
             if dist_step > 1e-4:
                 self.current_lap_start_time = curr_time
@@ -155,9 +158,13 @@ class ReactiveFollowGap(Node):
         self.prev_x = x
         self.prev_y = y
 
+        # Project (x, y) onto the start/finish line frame:
+        # s_curr = longitudinal progress along track heading; d_lat = lateral offset
         s_curr = x * self.cos_heading + y * self.sin_heading
         d_lat = abs(-x * self.sin_heading + y * self.cos_heading)
 
+        # Count a lap when crossing s = 0 from negative to positive within track bounds
+        # and after driving at least min_lap_distance (prevents double-counting)
         if self.prev_s < 0.0 and s_curr >= 0.0 and d_lat < 2.5 and self.total_lap_distance > self.min_lap_distance:
             self.lap_count += 1
             lap_seconds = (curr_time - self.current_lap_start_time).nanoseconds / 1e9

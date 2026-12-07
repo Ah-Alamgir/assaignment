@@ -100,11 +100,14 @@ class MultiOpponentNode(Node):
         self.opp_scan_meta[k] = (float(msg.angle_min), float(msg.angle_increment))
 
     def _control_step(self):
+        """100 Hz control loop: compute and publish drive commands for each opponent."""
         stamp = self.get_clock().now().to_msg()
         for k in range(self.num_opps):
             pose = self.opp_poses[k]
             if pose is None:
-                continue
+                continue  # Skip until this opponent's first odometry message arrives
+
+            # Collect poses of ego and all other opponents for collision avoidance
             others = []
             if self.ego_pose is not None:
                 others.append(self.ego_pose)
@@ -121,6 +124,7 @@ class MultiOpponentNode(Node):
                 angle_inc=angle_inc,
             )
 
+            # Publish AckermannDriveStamped command to /opp_drive_{k+1}
             msg = AckermannDriveStamped()
             msg.header.stamp = stamp
             msg.header.frame_id = f'opp_racecar_{k + 1}/base_link'

@@ -395,6 +395,6 @@ Use this section to prepare for the individual oral defense with the course inst
 ---
 
 ## 🎥 Video Recording 
-https://youtu.be/1Og_Bpr5UA4
+https://youtu.be/RIs7sxc6-yk
 5 car racing 
 https://youtu.be/mvPl4a9VwMM

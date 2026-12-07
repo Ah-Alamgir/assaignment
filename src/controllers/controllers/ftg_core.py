@@ -57,27 +57,34 @@ class FollowTheGap:
 
     # ------------------------------------------------------------------
     def preprocess_lidar(self, ranges):
+        """Clean invalid LiDAR readings, smooth noise, and clip to two horizons."""
         raw = np.asarray(ranges, dtype=np.float32)
+        # Replace NaN/inf with safe finite values (0 m for NaN, 30 m for +inf)
         raw = np.nan_to_num(raw, nan=0.0, posinf=30.0, neginf=0.0)
         raw[raw < 0.0] = 0.0
+        # 5-tap moving average reduces single-beam sensor noise
         smoothed = np.convolve(raw, self.smooth_kernel, mode='same')
+        # long_ranges (up to 30 m) is used for forward braking distance;
+        # proc_ranges (clipped to max_lidar_dist) is used for gap finding
         long_ranges = np.clip(smoothed, 0.0, 30.0)
         proc_ranges = np.clip(smoothed, 0.0, self.max_lidar_dist)
         return long_ranges, proc_ranges
 
     def apply_disparity_extender(self, r, min_i, max_i, angle_inc):
-        """Non-cascading: jumps are detected on the unmodified ranges."""
+        """Widen near obstacle edges by the car's half-width so we don't clip corners."""
+        # Non-cascading: detect jumps on the unmodified array `r`
         ext = np.copy(r)
         diffs = np.diff(r[min_i:max_i])
         jumps = np.flatnonzero(np.abs(diffs) > self.disparity_threshold) + min_i
         for i in jumps:
-            if r[i] > r[i + 1]:          # near edge is on the left (i+1)
+            if r[i] > r[i + 1]:          # Near edge is on the left (i+1)
                 r_close = float(r[i + 1])
                 if r_close > 0.05:
+                    # Convert car half-width margin into number of LiDAR beams
                     n = int(math.atan2(self.car_width_margin, r_close) / angle_inc)
                     s = max(min_i, int(i) - n + 1)
                     ext[s:i + 1] = np.minimum(ext[s:i + 1], r_close)
-            else:                         # near edge is on the right (i)
+            else:                         # Near edge is on the right (i)
                 r_close = float(r[i])
                 if r_close > 0.05:
                     n = int(math.atan2(self.car_width_margin, r_close) / angle_inc)
@@ -86,6 +93,7 @@ class FollowTheGap:
         return ext
 
     def apply_safety_bubble(self, r, min_i, max_i, angle_inc):
+        """Zero out beams around the closest obstacle to force steering away from it."""
         out = np.copy(r)
         closest = min_i + int(np.argmin(out[min_i:max_i]))
         d = float(out[closest])
@@ -95,9 +103,11 @@ class FollowTheGap:
         return out
 
     def find_max_gap(self, r, min_i, max_i):
+        """Find the widest contiguous sequence of beams farther than min_gap_dist."""
         free = r[min_i:max_i] > self.min_gap_dist
         if not np.any(free):
             return None
+        # Pad with False at both ends so every True run has a clear start and end
         padded = np.concatenate(([False], free, [False]))
         changes = np.flatnonzero(padded[1:] != padded[:-1])
         starts, ends = changes[0::2], changes[1::2]
@@ -105,6 +115,7 @@ class FollowTheGap:
         return min_i + int(starts[k]), min_i + int(ends[k])
 
     def find_best_point(self, s, e, r):
+        """Pick the target beam by blending the deepest plateau and the gap center."""
         gap = r[s:e]
         deep = np.flatnonzero(gap >= self.plateau_ratio * float(np.max(gap)))
         deepest = s + float(np.mean(deep))
@@ -113,6 +124,7 @@ class FollowTheGap:
         return int(round(w * deepest + (1.0 - w) * centre))
 
     def calculate_speed(self, steering, front_dist):
+        """Compute safe speed from cornering curvature and forward braking distance."""
         # Corner speed from steering curvature: v = sqrt(a_lat / kappa)
         kappa = abs(math.tan(steering)) / self.wheelbase
         v_corner = math.sqrt(self.lat_accel / kappa) if kappa > 1e-4 else self.v_max
