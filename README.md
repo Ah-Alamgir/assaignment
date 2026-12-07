@@ -398,3 +398,16 @@ Use this section to prepare for the individual oral defense with the course inst
 https://youtu.be/RIs7sxc6-yk
 5 car racing 
 https://youtu.be/mvPl4a9VwMM
+
+---
+
+## 🏎️ Multi-Opponent Configuration (4 Opponent Cars)
+
+In 5-car racing mode (`opponent_node.py`), 4 opponent vehicles run at 100 Hz with staggered base speeds and alternating cruising lanes to stay separated and leave overtaking room for the ego car:
+
+| Car ID | Base Velocity | Preferred Lane Offset | Odometry Topic | LiDAR Topic | Drive Topic |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| `opp_racecar_1` | `3.5 m/s` (`12.6 km/h`) | `-0.28 m` (Right) | `/opp_racecar_1/odom` | `/opp_scan_1` | `/opp_drive_1` |
+| `opp_racecar_2` | `3.6 m/s` (`13.0 km/h`) | `+0.28 m` (Left) | `/opp_racecar_2/odom` | `/opp_scan_2` | `/opp_drive_2` |
+| `opp_racecar_3` | `3.7 m/s` (`13.3 km/h`) | `-0.28 m` (Right) | `/opp_racecar_3/odom` | `/opp_scan_3` | `/opp_drive_3` |
+| `opp_racecar_4` | `3.8 m/s` (`13.7 km/h`) | `+0.28 m` (Left) | `/opp_racecar_4/odom` | `/opp_scan_4` | `/opp_drive_4` |
