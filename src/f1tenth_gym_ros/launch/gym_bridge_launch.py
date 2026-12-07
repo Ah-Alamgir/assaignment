@@ -15,12 +15,17 @@ def generate_launch_description():
     config = os.path.join(pkg_share, 'config', 'sim.yaml')
     config_dict = yaml.safe_load(open(config, 'r'))
     params = config_dict['bridge']['ros__parameters']
+    # Optional overrides (used by ./runsimall): SIM_NUM_AGENT, SIM_MAP
+    if os.environ.get('SIM_NUM_AGENT'):
+        params['num_agent'] = int(os.environ['SIM_NUM_AGENT'])
+    if os.environ.get('SIM_MAP'):
+        params['map_path'] = os.path.join(pkg_share, 'maps', os.environ['SIM_MAP'])
     num_agent = int(params['num_agent'])
     opp_base_ns = params.get('opp_namespace', 'opp_racecar')
 
     map_path = params['map_path']
     if not os.path.exists(map_path + '.yaml'):
-        map_path = os.path.join(pkg_share, 'maps', 'Zandvoort_obs_map')
+        map_path = os.path.join(pkg_share, 'maps', 'Zandvoort_map')
         params['map_path'] = map_path
 
     bridge_node = Node(

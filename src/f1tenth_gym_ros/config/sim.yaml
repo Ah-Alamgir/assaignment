@@ -22,12 +22,12 @@ bridge:
     scan_fov: 4.7
     scan_beams: 1080
 
-    # map parameters (Zandvoort with 5 shaped obstacles)
-    map_path: '/mnt/d/assaignment/src/f1tenth_gym_ros/maps/Zandvoort_obs_map'
+    # map parameters (official Zandvoort competition track)
+    map_path: '/mnt/d/assaignment/src/f1tenth_gym_ros/maps/Zandvoort_map'
     map_img_ext: '.png'
 
     # 5 agents total: 1 main (ego) car (last) + 4 opponent cars ahead, 5 m apart
-    num_agent: 5
+    num_agent: 1
 
     # ego (main car, last in the 5-car grid at s = 0 m)
     sx: 0.0

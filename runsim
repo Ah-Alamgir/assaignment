@@ -92,11 +92,7 @@ except Exception:
     pass
 EOF
 
-# Start 4 Opponent Cars Controller in background
-ros2 run controllers opponent_node > /tmp/f1tenth_opponents.log 2>&1 &
-OPP_PID=$!
-
-# Start Main Car Overtaking & Obstacle-Avoidance Controller with live telemetry in foreground
+# Start Follow-the-Gap controller (lap counter + lap timer) with live telemetry in foreground
 ros2 run controllers gap_node
 
 # Keep RViz2 open if controller exits naturally until user presses Ctrl+C

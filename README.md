@@ -228,6 +228,10 @@ assaignment/
 ├── runsim                               # One-command Linux/WSL2 simulation + RViz + controller runner
 ├── runsim.bat                           # One-command Windows CMD launcher
 ├── runsim.ps1                           # One-command Windows PowerShell launcher
+├── runsim.sh                            # Linux launcher (main car only)
+├── runsimall                            # Simulation with 5 cars + obstacles
+├── runsimall.bat                        # Windows CMD launcher (all cars + obstacles)
+├── runsimall.sh                         # Linux launcher (all cars + obstacles)
 └── README.md                            # Project documentation & defense guide
 ```
 
@@ -294,6 +298,14 @@ The [`runsim`](file:///d:/assaignment/runsim) script automatically cleans up any
   ```cmd
   runsim.bat
   ```
+
+#### Launcher Overview (Main Car Only vs. All Cars + Obstacles)
+| Mode | Linux / WSL2 | Windows CMD |
+| :--- | :--- | :--- |
+| Main car only (`Zandvoort_map`) | `./runsim` or `./runsim.sh` | `runsim.bat` |
+| 5 cars (ego + 4 opponents) + obstacles (`Zandvoort_obs_map`) | `./runsimall` or `./runsimall.sh` | `runsimall.bat` |
+
+`runsimall` sets `SIM_NUM_AGENT=5` and `SIM_MAP=Zandvoort_obs_map` (read by `gym_bridge_launch.py`) and starts `opponent_node` in the background (log: `/tmp/f1tenth_opponents.log`).
 
 #### Option B: Manual Launch (Two Terminals)
 **Terminal 1 — Launch Simulator & RViz2:**
