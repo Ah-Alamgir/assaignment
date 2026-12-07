@@ -27,8 +27,7 @@
 5. [Competition Benchmark Results](#-competition-benchmark-results)
    - [Challenge 1: 10 Consecutive Laps Without Collisions](#challenge-1-10-consecutive-laps-without-collisions)
    - [Challenge 2: Fastest Lap Time](#challenge-2-fastest-lap-time)
-6. [Oral Project Defense Preparation & Technical Q&A](#-oral-project-defense-preparation--technical-qa)
-7. [Video Recording Guidelines](#-video-recording-guidelines)
+6. [Video Recording Guidelines](#-video-recording-guidelines)
 
 ---
 
@@ -366,38 +365,10 @@ The controller was benchmarked across **10 consecutive laps** on **Circuit Zandv
 
 ---
 
-## 🗣️ Oral Project Defense Preparation & Technical Q&A
-
-Use this section to prepare for the individual oral defense with the course instructor.
-
-### Q1: What is the core principle of the Follow-the-Gap algorithm?
-> **Answer:** Follow-the-Gap is a reactive local navigation algorithm that operates directly on 2D LiDAR scans without requiring a global path planner. At each control step, it restricts the scan to the forward field of view ($135^\circ$), inflates obstacle edges via a Disparity Extender and a close-range Safety Bubble to account for vehicle width, segments the remaining free space ($r > 1.35\text{ m}$) into contiguous gaps, and steers toward an optimal target inside the widest gap.
-
-### Q2: Why did you implement a Non-Cascading Disparity Extender, and what problem does it solve?
-> **Answer:** Standard Follow-the-Gap suffers from inside-corner clipping: when laser rays graze past an inside wall apex, there is a sharp depth jump from the near wall to open background. Without disparity extension, the car steers directly toward that edge and clips its rear wheel. Our Non-Cascading Disparity Extender detects jumps $|\Delta r| > 0.28\text{ m}$ on the unmodified preprocessed scan and masks out an angular sector $\theta_{\text{ext}} = \arctan(0.45 / r_{\text{close}})$ on the further side, forcing the trajectory to clear every corner apex safely.
-
-### Q3: How is the safety bubble radius and angular span computed?
-> **Answer:** Given the car's width plus safety clearance, we set a bubble radius $R_{\text{bubble}} = 0.48\text{ m}$. When the closest obstacle within the forward FOV is at distance $d_{\min} < 2.5\text{ m}$, the angular half-width is $\theta_{\text{bubble}} = \arctan(0.48 / d_{\min})$, corresponding to $B = \lfloor \theta_{\text{bubble}} / \Delta\theta \rfloor$ laser beams on each side of $i_{\text{closest}}$, which are set to zero.
-
-### Q4: How do you select the steering target point inside the maximum gap without oscillation?
-> **Answer:** Because local gap ranges are clipped at $12.0\text{ m}$, multiple beams in a straightaway or open curve share the maximum depth, causing single-beam `argmax` selectors to jitter. Instead, we extract the **deepest plateau** (all beams within $\ge 97\%$ of the maximum depth in the gap), compute its mean index $i_{\text{deepest}}$, and blend it with the gap's geometric center $i_{\text{center}}$:
-> $$i_{\text{target}} = 0.76 \cdot i_{\text{deepest}} + 0.24 \cdot i_{\text{center}}$$
-> We then apply a proportional gain $K_p = 1.06$ and a low-pass filter ($\delta = 0.12\,\delta_{\text{prev}} + 0.88\,\delta_{\text{raw}}$) for smooth cornering.
-
-### Q5: How does your dynamic speed controller achieve ~52.8 s laps without skidding or crashing?
-> **Answer:** We use a **dual-horizon, dual-cone velocity controller**. While gap finding uses a $12.0\text{ m}$ horizon, speed control inspects unclipped $30.0\text{ m}$ ranges across both a forward cone ($d_{\text{front}}$) and a steering-aligned cone ($d_{\text{target}}$), forming $d_{\text{eff}} = 0.75\,d_{\text{front}} + 0.25\,d_{\text{target}}$. Across 7 steering curvature stages, speed scales from **10.5 m/s** on Zandvoort's main straight down to **3.1 m/s** in tight hairpins. Simultaneously, a kinematic braking horizon cap $v \le \sqrt{2 \cdot 4.8 \cdot (d_{\text{eff}} - 1.30)}$ automatically initiates braking before corner entry.
-
-### Q6: How does the lap counter accurately detect the start/finish line on Circuit Zandvoort?
-> **Answer:** Using `/ego_racecar/odom`, we project the car's position $(x, y)$ onto the start/finish line at $(0.0, 0.0)$ oriented along $\theta_0 = 1.195\text{ rad}$:
-> $$s = x \cos(\theta_0) + y \sin(\theta_0), \qquad d_{\text{lat}} = |-x \sin(\theta_0) + y \cos(\theta_0)|$$
-> A lap is counted when $s$ crosses from negative to non-negative ($s_{\text{prev}} < 0 \land s_{\text{curr}} \ge 0$), within track bounds ($d_{\text{lat}} < 2.5\text{ m}$), after accumulating at least $200.0\text{ m}$ of driving distance since the previous lap.
-
----
-
 ## 🎥 Video Recording 
 https://youtu.be/RIs7sxc6-yk
 5 car racing 
-https://youtu.be/mvPl4a9VwMM
+https://youtu.be/RIs7sxc6-yk
 
 ---
 
